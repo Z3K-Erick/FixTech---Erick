@@ -788,6 +788,60 @@ class FixTechRestController(
         }
     }
 
+    @DeleteMapping("/users/{id}")
+    fun deleteUser(@PathVariable id: String): ResponseEntity<Void> {
+        val cleanId = id.trim()
+        if (cleanId.isBlank()) {
+            return ResponseEntity.badRequest().build()
+        }
+
+        // 1. Eliminar usuario de usersById, usersByKey y códigos pendientes
+        val matchedUser = usersById.remove(cleanId)
+            ?: usersById.entries.firstOrNull { it.key.equals(cleanId, ignoreCase = true) }?.let { entry ->
+                usersById.remove(entry.key)
+            }
+        val resolvedId = matchedUser?.id ?: cleanId
+
+        usersByKey.entries.removeIf { (_, account) ->
+            account.user.id.equals(resolvedId, ignoreCase = true) ||
+                (matchedUser != null &&
+                    account.user.email.equals(matchedUser.email, ignoreCase = true) &&
+                    account.user.role.equals(matchedUser.role, ignoreCase = true))
+        }
+        if (matchedUser != null && matchedUser.email.isNotBlank()) {
+            verificationCodesByEmail.remove(matchedUser.email.trim().lowercase())
+        }
+
+        // 2. Eliminar dispositivos donde technicianId == id y recopilar sus IDs
+        val removedDeviceIds = mutableSetOf<String>()
+        synchronized(devices) {
+            devices.forEach { device ->
+                if (device.technicianId.equals(resolvedId, ignoreCase = true)) {
+                    removedDeviceIds.add(device.id)
+                }
+            }
+            devices.removeIf { it.technicianId.equals(resolvedId, ignoreCase = true) }
+        }
+
+        // 3. Eliminar todas las guías creadas por el usuario o ligadas a sus dispositivos
+        synchronized(guides) {
+            guides.removeIf { guide ->
+                guide.technicianId.equals(resolvedId, ignoreCase = true) ||
+                    guide.deviceId in removedDeviceIds
+            }
+        }
+
+        // 4. Eliminar todos sus certificados
+        val certKeysToRemove = certificatesByTechId.keys.filter {
+            it.equals(resolvedId, ignoreCase = true) || it.equals(cleanId, ignoreCase = true)
+        }
+        certKeysToRemove.forEach { key ->
+            certificatesByTechId.remove(key)
+        }
+
+        return ResponseEntity.noContent().build()
+    }
+
     // =========================================================================
     // Certificados por Técnico (GET / POST / DELETE)
     // =========================================================================

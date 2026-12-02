@@ -410,6 +410,11 @@ fun TechHomeScreen(
                     onLogout = {
                         profileViewModel.clearSession()
                         onLogout()
+                    },
+                    onDeleteAccount = {
+                        profileViewModel.deleteAccount(isTech = true) {
+                            onLogout()
+                        }
                     }
                 )
             }
@@ -438,11 +443,7 @@ private fun TechEquipmentTabContent(
     val filters = listOf("Todos", "Laptop", "PC Escritorio")
 
     val filteredDevices = devices.filter { dev ->
-        val matchesFilter = when (selectedFilter) {
-            "Laptop" -> dev.category.equals("Laptop", ignoreCase = true)
-            "PC Escritorio" -> dev.category.contains("PC", ignoreCase = true)
-            else -> true
-        }
+        val matchesFilter = matchesDeviceTypeFilter(dev.type, selectedFilter)
         val q = searchQuery.trim()
         val matchesSearch = q.isEmpty() ||
             dev.name.contains(q, ignoreCase = true) ||

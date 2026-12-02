@@ -180,6 +180,11 @@ fun TechProfileScreen(
                 onLogout = {
                     profileViewModel.clearSession()
                     onLogout()
+                },
+                onDeleteAccount = {
+                    profileViewModel.deleteAccount(isTech = true) {
+                        onLogout()
+                    }
                 }
             )
         }
@@ -206,6 +211,7 @@ fun TechProfileContent(
     onDeleteCertificate: (String) -> Unit = {},
     onDismissCertNotice: () -> Unit = {},
     onLogout: () -> Unit,
+    onDeleteAccount: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -214,6 +220,75 @@ fun TechProfileContent(
     }
     var showCertificatesModal by remember { mutableStateOf(false) }
     var certificatePendingDeletion by remember { mutableStateOf<Certificate?>(null) }
+    var showDeleteAccountDialog by remember { mutableStateOf(false) }
+
+    if (showDeleteAccountDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!uiState.isDeletingAccount) showDeleteAccountDialog = false },
+            containerColor = SurfaceDark,
+            shape = RoundedCornerShape(10.dp),
+            icon = {
+                Icon(
+                    imageVector = Icons.Default.Warning,
+                    contentDescription = null,
+                    tint = DangerRed,
+                    modifier = Modifier.size(28.dp)
+                )
+            },
+            title = {
+                Text(
+                    text = "¿Eliminar cuenta?",
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = TextPrimary
+                )
+            },
+            text = {
+                Text(
+                    text = "Esta acción eliminará permanentemente tu cuenta de técnico junto con todos tus dispositivos registrados, guías publicadas y certificados. No se puede deshacer.",
+                    fontSize = 13.sp,
+                    color = TextSecondary,
+                    lineHeight = 18.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDeleteAccountDialog = false
+                        onDeleteAccount()
+                    },
+                    enabled = !uiState.isDeletingAccount,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = DangerRed,
+                        contentColor = Color.White
+                    )
+                ) {
+                    Text(
+                        text = "Eliminar cuenta",
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            },
+            dismissButton = {
+                OutlinedButton(
+                    onClick = { showDeleteAccountDialog = false },
+                    enabled = !uiState.isDeletingAccount,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, BorderDark),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = BackgroundDark,
+                        contentColor = TextPrimary
+                    )
+                ) {
+                    Text(
+                        text = "Cancelar",
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        )
+    }
 
     val launchAvatarPicker = rememberMediaPickerLauncher(
         fallbackFileName = "avatar_tecnico.jpg",
@@ -925,6 +1000,52 @@ fun TechProfileContent(
                 fontWeight = FontWeight.SemiBold,
                 color = DangerRed
             )
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        Button(
+            onClick = { showDeleteAccountDialog = true },
+            enabled = !uiState.isDeletingAccount,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp),
+            shape = RoundedCornerShape(10.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = DangerRed,
+                contentColor = Color.White,
+                disabledContainerColor = DangerRed.copy(alpha = 0.5f),
+                disabledContentColor = Color.White.copy(alpha = 0.8f)
+            )
+        ) {
+            if (uiState.isDeletingAccount) {
+                CircularProgressIndicator(
+                    color = Color.White,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Eliminando cuenta...",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Default.DeleteOutline,
+                    contentDescription = "Eliminar cuenta",
+                    tint = Color.White,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Eliminar cuenta",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White
+                )
+            }
         }
     }
 }

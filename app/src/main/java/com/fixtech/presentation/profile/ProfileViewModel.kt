@@ -3,6 +3,7 @@ package com.fixtech.presentation.profile
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.fixtech.core.common.Constants
+import com.fixtech.core.common.Resource
 import com.fixtech.data.local.SessionManager
 import com.fixtech.domain.model.Certificate
 import com.fixtech.domain.repository.AuthRepository
@@ -14,6 +15,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -288,6 +290,34 @@ class ProfileViewModel(
             localFilePath = "",
             mimeType = "application/pdf"
         )
+    }
+
+    fun deleteAccount(isTech: Boolean, onSuccess: () -> Unit) {
+        if (_uiState.value.isDeletingAccount) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isDeletingAccount = true, errorMessage = null) }
+            val session = sessionManager?.sessionFlow?.firstOrNull()
+            val targetId = when {
+                session != null && session.userId.isNotBlank() -> session.userId.trim()
+                isTech -> authRepository.currentTech.value.id.trim()
+                else -> authRepository.currentUser.value.id.trim()
+            }
+            when (val result = authRepository.deleteAccount(targetId)) {
+                is Resource.Success -> {
+                    _uiState.update { it.copy(isDeletingAccount = false, errorMessage = null) }
+                    onSuccess()
+                }
+                is Resource.Error -> {
+                    _uiState.update {
+                        it.copy(
+                            isDeletingAccount = false,
+                            errorMessage = result.message
+                        )
+                    }
+                }
+                is Resource.Loading -> Unit
+            }
+        }
     }
 
     fun clearSession() {

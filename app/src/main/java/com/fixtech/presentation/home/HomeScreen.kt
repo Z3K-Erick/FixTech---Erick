@@ -41,9 +41,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -95,17 +97,21 @@ fun HomeScreen(
     val savedCatalogDevices = uiState.mySavedDevices
 
     val filteredMyDevices = savedCatalogDevices.filter { device ->
+        val matchesType = matchesDeviceTypeFilter(device.type, uiState.myDevicesSelectedFilter)
         val q = uiState.deviceSearchQuery.trim()
-        q.isEmpty() ||
+        val matchesSearch = q.isEmpty() ||
             device.name.contains(q, ignoreCase = true) ||
             device.model.contains(q, ignoreCase = true)
+        matchesType && matchesSearch
     }
 
     val filteredExploreDevices = uiState.catalogDevices.filter { device ->
+        val matchesType = matchesDeviceTypeFilter(device.type, uiState.exploreSelectedFilter)
         val q = uiState.exploreSearchQuery.trim()
-        q.isEmpty() ||
+        val matchesSearch = q.isEmpty() ||
             device.name.contains(q, ignoreCase = true) ||
             device.model.contains(q, ignoreCase = true)
+        matchesType && matchesSearch
     }
 
     Scaffold(
@@ -178,6 +184,8 @@ fun HomeScreen(
                     isMyDevicesTab = true,
                     searchQuery = uiState.deviceSearchQuery,
                     onSearchQueryChanged = homeViewModel::onDeviceSearchQueryChanged,
+                    selectedTypeFilter = uiState.myDevicesSelectedFilter,
+                    onTypeFilterSelected = homeViewModel::onMyDevicesFilterSelected,
                     devices = filteredMyDevices,
                     hasAnySavedDevices = savedCatalogDevices.isNotEmpty(),
                     savedDeviceIds = uiState.savedDeviceIds,
@@ -194,6 +202,8 @@ fun HomeScreen(
                     isMyDevicesTab = false,
                     searchQuery = uiState.exploreSearchQuery,
                     onSearchQueryChanged = homeViewModel::onExploreSearchQueryChanged,
+                    selectedTypeFilter = uiState.exploreSelectedFilter,
+                    onTypeFilterSelected = homeViewModel::onExploreFilterSelected,
                     devices = filteredExploreDevices,
                     hasAnySavedDevices = true,
                     savedDeviceIds = uiState.savedDeviceIds,
@@ -213,10 +223,31 @@ fun HomeScreen(
                     onLogout = {
                         profileViewModel.clearSession()
                         onLogout()
+                    },
+                    onDeleteAccount = {
+                        profileViewModel.deleteAccount(isTech = false) {
+                            onLogout()
+                        }
                     }
                 )
             }
         }
+    }
+}
+
+internal fun matchesDeviceTypeFilter(deviceType: String, selectedFilter: String): Boolean {
+    val normalizedFilter = selectedFilter.trim()
+    val normalizedType = deviceType.trim()
+    return when {
+        normalizedFilter.isBlank() || normalizedFilter.equals("Todos", ignoreCase = true) -> true
+        normalizedFilter.equals("Laptop", ignoreCase = true) ->
+            normalizedType.equals("Laptop", ignoreCase = true) ||
+                normalizedType.contains("laptop", ignoreCase = true)
+        normalizedFilter.equals("PC", ignoreCase = true) ||
+            normalizedFilter.equals("PC Escritorio", ignoreCase = true) ->
+            normalizedType.equals("PC", ignoreCase = true) ||
+                normalizedType.contains("pc", ignoreCase = true)
+        else -> normalizedType.equals(normalizedFilter, ignoreCase = true)
     }
 }
 
@@ -225,6 +256,8 @@ private fun UserDevicesListSection(
     isMyDevicesTab: Boolean,
     searchQuery: String,
     onSearchQueryChanged: (String) -> Unit,
+    selectedTypeFilter: String,
+    onTypeFilterSelected: (String) -> Unit,
     devices: List<UserDeviceItem>,
     hasAnySavedDevices: Boolean,
     savedDeviceIds: Set<String>,
@@ -232,6 +265,8 @@ private fun UserDevicesListSection(
     onToggleSave: (String) -> Unit,
     onSelectDevice: (UserDeviceItem) -> Unit
 ) {
+    val typeFilters = listOf("Todos", "Laptop", "PC")
+
     Column(modifier = Modifier.fillMaxWidth()) {
         // Buscador superior en tiempo real por nombre o modelo
         OutlinedTextField(
@@ -263,6 +298,38 @@ private fun UserDevicesListSection(
                 unfocusedBorderColor = BorderDark
             )
         )
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        // Chips de filtro por tipo de equipo (Todos, Laptop, PC)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            typeFilters.forEach { filter ->
+                val isSelected = filter.equals(selectedTypeFilter, ignoreCase = true)
+                Surface(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(38.dp)
+                        .clickable { onTypeFilterSelected(filter) },
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (isSelected) PrimaryBlue else SurfaceDark,
+                    border = if (isSelected) null else BorderStroke(1.dp, BorderDark)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = filter,
+                            fontSize = 12.sp,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            color = if (isSelected) Color.White else TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
 
         Spacer(modifier = Modifier.height(18.dp))
 

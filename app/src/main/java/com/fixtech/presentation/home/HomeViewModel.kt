@@ -98,12 +98,30 @@ class HomeViewModel(
         _uiState.update { it.copy(deviceSearchQuery = query) }
     }
 
+    fun onMyDevicesFilterSelected(filter: String) {
+        _uiState.update { it.copy(myDevicesSelectedFilter = filter) }
+    }
+
     fun onExploreSearchQueryChanged(query: String) {
         _uiState.update { it.copy(exploreSearchQuery = query) }
     }
 
+    fun onExploreFilterSelected(filter: String) {
+        _uiState.update {
+            it.copy(
+                exploreSelectedFilter = filter,
+                exploreSelectedCategory = if (filter.equals("Todos", ignoreCase = true)) null else filter
+            )
+        }
+    }
+
     fun onExploreCategorySelected(category: String?) {
-        _uiState.update { it.copy(exploreSelectedCategory = category) }
+        _uiState.update {
+            it.copy(
+                exploreSelectedCategory = category,
+                exploreSelectedFilter = category?.takeIf { c -> c.isNotBlank() } ?: "Todos"
+            )
+        }
     }
 
     fun onTabSelected(index: Int) {

@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import com.fixtech.data.local.entity.CertificateEntity
 import com.fixtech.data.local.entity.UserEntity
 import kotlinx.coroutines.flow.Flow
@@ -52,4 +53,68 @@ interface UserDao {
 
     @Query("SELECT COUNT(*) FROM certificates")
     suspend fun getCertificatesCount(): Int
+
+    @Query("DELETE FROM certificates WHERE technicianId = :userId")
+    suspend fun deleteCertificatesForUser(userId: String)
+
+    @Query(
+        """
+        DELETE FROM guide_steps
+        WHERE guideId IN (
+            SELECT id FROM guides
+            WHERE technicianId = :userId
+               OR deviceId IN (SELECT id FROM devices WHERE technicianId = :userId)
+        )
+        """
+    )
+    suspend fun deleteGuideStepsForUser(userId: String)
+
+    @Query(
+        """
+        DELETE FROM user_favorite_guides
+        WHERE userId = :userId
+           OR deviceId IN (SELECT id FROM devices WHERE technicianId = :userId)
+           OR guideId IN (
+               SELECT id FROM guides
+               WHERE technicianId = :userId
+                  OR deviceId IN (SELECT id FROM devices WHERE technicianId = :userId)
+           )
+        """
+    )
+    suspend fun deleteFavoriteGuidesForUser(userId: String)
+
+    @Query(
+        """
+        DELETE FROM guides
+        WHERE technicianId = :userId
+           OR deviceId IN (SELECT id FROM devices WHERE technicianId = :userId)
+        """
+    )
+    suspend fun deleteGuidesForUser(userId: String)
+
+    @Query(
+        """
+        DELETE FROM user_favorite_devices
+        WHERE userId = :userId
+           OR deviceId IN (SELECT id FROM devices WHERE technicianId = :userId)
+        """
+    )
+    suspend fun deleteFavoriteDevicesForUser(userId: String)
+
+    @Query("DELETE FROM devices WHERE technicianId = :userId")
+    suspend fun deleteDevicesForUser(userId: String)
+
+    @Query("DELETE FROM users WHERE id = :userId")
+    suspend fun deleteUserById(userId: String)
+
+    @Transaction
+    suspend fun deleteAccountCascade(userId: String) {
+        deleteCertificatesForUser(userId)
+        deleteGuideStepsForUser(userId)
+        deleteFavoriteGuidesForUser(userId)
+        deleteGuidesForUser(userId)
+        deleteFavoriteDevicesForUser(userId)
+        deleteDevicesForUser(userId)
+        deleteUserById(userId)
+    }
 }

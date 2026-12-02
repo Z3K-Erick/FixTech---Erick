@@ -791,6 +791,89 @@ class AuthRepositoryImpl(
             localExisting.map { it.toDomain() }
         }
 
+    override suspend fun deleteAccount(userId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        val cleanId = userId.trim()
+        if (cleanId.isBlank()) {
+            return@withContext Resource.Error("No se pudo identificar la cuenta actual")
+        }
+
+        val api = apiService
+        if (api != null) {
+            try {
+                val response = api.deleteUser(cleanId)
+                if (!response.isSuccessful && response.code() != 404) {
+                    return@withContext Resource.Error("No se pudo eliminar la cuenta en el servidor. Intenta de nuevo.")
+                }
+            } catch (e: HttpException) {
+                val serverMessage = extractHttpErrorMessage(e)
+                    ?: "No se pudo eliminar la cuenta en el servidor"
+                return@withContext Resource.Error(serverMessage, e)
+            } catch (e: ConnectException) {
+                return@withContext Resource.Error(
+                    "No se pudo conectar con el servidor. Verifica tu conexión a internet.",
+                    e
+                )
+            } catch (e: SocketTimeoutException) {
+                return@withContext Resource.Error(
+                    "El servidor tardó demasiado en responder. Intenta de nuevo.",
+                    e
+                )
+            } catch (e: IOException) {
+                return@withContext Resource.Error(
+                    "Error de conexión con el servidor. Intenta de nuevo.",
+                    e
+                )
+            } catch (e: Exception) {
+                return@withContext Resource.Error("No se pudo eliminar la cuenta. Intenta de nuevo.", e)
+            }
+        }
+
+        // Eliminar archivos locales de certificados asociados al usuario
+        val localCerts = userDao.getCertificatesForTech(cleanId)
+        localCerts.forEach { cert ->
+            if (cert.localFilePath.isNotBlank()) {
+                try {
+                    File(cert.localFilePath).takeIf { it.exists() }?.delete()
+                } catch (_: Exception) {
+                }
+            }
+        }
+
+        // Eliminar en cascada el usuario y todos sus datos asociados en Room
+        userDao.deleteAccountCascade(cleanId)
+
+        val isDeletingNormalUser = _currentUser.value.id.equals(cleanId, ignoreCase = true) ||
+            _currentUserId.value.equals(cleanId, ignoreCase = true)
+        if (isDeletingNormalUser) {
+            if (!cleanId.equals(Constants.DEFAULT_USER_ID, ignoreCase = true)) {
+                userDao.deleteAccountCascade(Constants.DEFAULT_USER_ID)
+            }
+            _currentUser.value = User(
+                id = Constants.DEFAULT_USER_ID,
+                fullName = "Usuario",
+                email = "",
+                role = "USER",
+                notificationsEnabled = true,
+                avatarUri = null
+            )
+            _currentUserId.value = Constants.DEFAULT_USER_ID
+        }
+
+        if (_currentTech.value.id.equals(cleanId, ignoreCase = true)) {
+            _currentTech.value = User(
+                id = Constants.DEFAULT_TECH_ID,
+                fullName = Constants.DEFAULT_TECH_NAME,
+                email = "carlos@fixtech.com",
+                role = "TECH",
+                notificationsEnabled = true,
+                avatarUri = null
+            )
+        }
+
+        sessionManager?.clearSession()
+        Resource.Success(Unit)
+    }
+
     override suspend fun logoutUser() {
         // Limpia únicamente la sesión en DataStore; mantiene las tablas de Room intactas
         sessionManager?.clearSession()

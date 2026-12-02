@@ -69,8 +69,10 @@ val defaultTechCertificates: Map<String, List<Certificate>> = emptyMap()
 data class HomeUiState(
     val searchQuery: String = "",
     val deviceSearchQuery: String = "",
+    val myDevicesSelectedFilter: String = "Todos",
     val selectedTab: Int = 0, // 0: Mis Equipos, 1: Explorar, 2: Perfil
     val exploreSelectedCategory: String? = null,
+    val exploreSelectedFilter: String = "Todos",
     val exploreSearchQuery: String = "",
 
     // Catálogo global de equipos registrados en Room ("Explorar")

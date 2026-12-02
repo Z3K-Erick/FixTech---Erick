@@ -44,5 +44,6 @@ interface AuthRepository {
     )
     suspend fun deleteCertificate(certificateId: String)
     suspend fun refreshCertificatesForTech(technicianId: String): List<Certificate> = emptyList()
+    suspend fun deleteAccount(userId: String): Result<Unit>
     suspend fun logoutUser()
 }
