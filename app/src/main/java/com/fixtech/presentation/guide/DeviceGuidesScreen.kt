@@ -81,6 +81,7 @@ fun DeviceGuidesScreen(
     LaunchedEffect(resolvedDeviceId) {
         homeViewModel.selectDevice(resolvedDeviceId)
         guideViewModel.setActiveDevice(resolvedDeviceId)
+        guideViewModel.refreshGuides()
     }
 
     val selectedDevice = homeState.catalogDevices.find { it.id == resolvedDeviceId }

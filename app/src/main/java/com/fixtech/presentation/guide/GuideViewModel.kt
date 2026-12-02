@@ -793,6 +793,12 @@ class GuideViewModel(
         return true
     }
 
+    fun refreshGuides() {
+        viewModelScope.launch {
+            guideRepository.refreshFromRemote()
+        }
+    }
+
     fun clearError() {
         _uiState.update {
             it.copy(

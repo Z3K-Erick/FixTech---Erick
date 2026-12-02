@@ -463,6 +463,12 @@ class HomeViewModel(
         _uiState.update { it.copy(techSelectedFilter = filter) }
     }
 
+    fun refreshDevices() {
+        viewModelScope.launch {
+            deviceRepository.refreshFromRemote()
+        }
+    }
+
     fun clearError() {
         _uiState.update { it.copy(errorMessage = null) }
     }

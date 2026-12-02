@@ -50,6 +50,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -105,6 +106,11 @@ fun TechHomeScreen(
     val homeState by homeViewModel.uiState.collectAsStateWithLifecycle()
     val guideState by guideViewModel.uiState.collectAsStateWithLifecycle()
     val profileState by profileViewModel.uiState.collectAsStateWithLifecycle()
+
+    LaunchedEffect(Unit) {
+        homeViewModel.refreshDevices()
+        guideViewModel.refreshGuides()
+    }
 
     // Únicamente los dispositivos registrados por el técnico actual
     val techDevices = remember(homeState.catalogDevices) {
