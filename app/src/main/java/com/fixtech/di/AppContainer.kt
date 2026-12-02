@@ -46,14 +46,14 @@ class AppContainer(context: Context) {
         SessionManager(appContext)
     }
 
-    private val okHttpClient: OkHttpClient by lazy {
+    val okHttpClient: OkHttpClient by lazy {
         val loggingInterceptor = HttpLoggingInterceptor().apply {
             level = HttpLoggingInterceptor.Level.BASIC
         }
         OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
-            .writeTimeout(20, TimeUnit.SECONDS)
+            .connectTimeout(60, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .writeTimeout(60, TimeUnit.SECONDS)
             .addInterceptor(loggingInterceptor)
             .build()
     }
@@ -102,7 +102,7 @@ class AppContainer(context: Context) {
                     HomeViewModel(deviceRepository, authRepository) as T
                 }
                 modelClass.isAssignableFrom(GuideViewModel::class.java) -> {
-                    GuideViewModel(guideRepository, authRepository) as T
+                    GuideViewModel(guideRepository, authRepository, deviceRepository, sessionManager) as T
                 }
                 modelClass.isAssignableFrom(ProfileViewModel::class.java) -> {
                     ProfileViewModel(authRepository, deviceRepository, guideRepository, sessionManager) as T

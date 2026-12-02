@@ -89,11 +89,13 @@ class GuideRepositoryImpl(
     override suspend fun insertGuideWithSteps(guide: Guide) {
         withContext(Dispatchers.IO) {
             val existedLocally = guideDao.getAllGuideIds().contains(guide.id)
-            val resolvedCoverUrl = MediaPickerHelper.uploadImageIfNeeded(
+            // Esperar (suspend) a que suban portada e imágenes de cada paso ANTES de llamar a POST/PUT /api/guides
+            val uploadedCoverUrl = MediaPickerHelper.uploadImageIfNeeded(
                 context = appContext,
                 imageUri = guide.imageUrl,
                 apiService = apiService
             )
+            val safeCoverUrl = MediaPickerHelper.toRemoteImageUrlOrEmpty(uploadedCoverUrl)
             val resolvedSteps = guide.steps.mapIndexed { idx, step ->
                 val rawStepImg = step.imageUri?.takeIf { it.isNotBlank() } ?: step.imageUrl
                 val uploadedStepImg = MediaPickerHelper.uploadImageIfNeeded(
@@ -101,23 +103,30 @@ class GuideRepositoryImpl(
                     imageUri = rawStepImg,
                     apiService = apiService
                 )
+                val safeStepUrl = MediaPickerHelper.toRemoteImageUrlOrEmpty(uploadedStepImg)
                 step.copy(
                     stepNumber = idx + 1,
-                    imageUrl = uploadedStepImg,
-                    imageUri = uploadedStepImg.ifBlank { null }
+                    imageUrl = safeStepUrl,
+                    imageUri = safeStepUrl.ifBlank { null }
                 )
             }
             val guideToSave = guide.copy(
-                imageUrl = resolvedCoverUrl,
+                imageUrl = safeCoverUrl,
                 steps = resolvedSteps
             )
             val stepEntities = resolvedSteps.map { it.toEntity(guideToSave.id) }
             guideDao.upsertGuideWithSteps(guideToSave.toEntity(), stepEntities)
             try {
-                if (existedLocally) {
+                val remoteSaved = if (existedLocally) {
                     apiService?.updateGuide(guideToSave.id, guideToSave.toDto())
                 } else {
                     apiService?.createGuide(guideToSave.toDto())
+                }
+                if (remoteSaved != null && remoteSaved.id.isNotBlank()) {
+                    guideDao.upsertGuideWithSteps(
+                        guide = remoteSaved.toEntity(),
+                        steps = remoteSaved.toStepEntities()
+                    )
                 }
             } catch (_: Exception) {
                 // Sincronización silenciosa si el servidor no responde

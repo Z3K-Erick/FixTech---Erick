@@ -103,6 +103,7 @@ data class HomeUiState(
     val isDuplicateModelError: Boolean = false,
     val brandErrorText: String? = null,
     val modelErrorText: String? = null,
+    val isSavingDevice: Boolean = false,
 
     // Diagnostic Flow State
     val diagnosticStep: Int = 1,

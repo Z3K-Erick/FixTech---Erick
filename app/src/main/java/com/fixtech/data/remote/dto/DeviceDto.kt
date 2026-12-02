@@ -2,6 +2,7 @@ package com.fixtech.data.remote.dto
 
 import com.fixtech.data.local.entity.DeviceEntity
 import com.fixtech.domain.model.Device
+import com.fixtech.integration.MediaPickerHelper
 
 data class DeviceDto(
     val id: String,
@@ -22,7 +23,7 @@ data class DeviceDto(
         type = type,
         technicianId = technicianId,
         technicianName = technicianName,
-        imageUrl = imageUrl,
+        imageUrl = MediaPickerHelper.toRemoteImageUrlOrEmpty(imageUrl),
         ram = ram,
         storage = storage,
         processor = processor
@@ -35,7 +36,7 @@ data class DeviceDto(
         type = type,
         technicianId = technicianId,
         technicianName = technicianName,
-        imageUrl = imageUrl,
+        imageUrl = MediaPickerHelper.toRemoteImageUrlOrEmpty(imageUrl),
         ram = ram,
         storage = storage,
         processor = processor

@@ -3,10 +3,13 @@ package com.fixtech.presentation.guide
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.fixtech.core.common.Constants
+import com.fixtech.data.local.SessionManager
+import com.fixtech.data.local.SessionState
 import com.fixtech.domain.model.Device
 import com.fixtech.domain.model.Guide
 import com.fixtech.domain.model.GuideStep
 import com.fixtech.domain.repository.AuthRepository
+import com.fixtech.domain.repository.DeviceRepository
 import com.fixtech.domain.repository.GuideRepository
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -15,14 +18,21 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class GuideViewModel(
     private val guideRepository: GuideRepository,
-    private val authRepository: AuthRepository
+    private val authRepository: AuthRepository,
+    private val deviceRepository: DeviceRepository? = null,
+    private val sessionManager: SessionManager? = null
 ) : ViewModel() {
+
+    companion object {
+        private val PRELOADED_DEVICE_IDS = setOf("dev_1", "dev_2", "dev_3", "dev_4")
+    }
 
     private val _activeDeviceId = MutableStateFlow("dev_1")
     private val _uiState = MutableStateFlow(GuideUiState())
@@ -103,6 +113,79 @@ class GuideViewModel(
                     )
                 }
             }
+        }
+
+        // 3. Observar directamente el Flow de dispositivos de DeviceRepository + sesión activa del técnico
+        val repo = deviceRepository
+        if (repo != null) {
+            viewModelScope.launch {
+                val sessionFlow = sessionManager?.sessionFlow ?: flowOf(SessionState())
+                combine(
+                    authRepository.observeCurrentUserId(),
+                    authRepository.currentTech,
+                    sessionFlow
+                ) { currentUserId, currentTech, session ->
+                    val resolvedTechId = when {
+                        session.role.equals("TECH", ignoreCase = true) && session.userId.isNotBlank() -> session.userId
+                        currentTech.id.isNotBlank() -> currentTech.id
+                        else -> Constants.DEFAULT_TECH_ID
+                    }
+                    currentUserId to resolvedTechId
+                }.flatMapLatest { (userId, activeTechId) ->
+                    repo.observeExploreDevices(userId).combine(flowOf(activeTechId)) { allDevices, techId ->
+                        techId to allDevices
+                    }
+                }.catch { e ->
+                    _uiState.update { it.copy(errorMessage = e.message) }
+                }.collect { (activeTechId, allDevices) ->
+                    val eligibleDevices = filterDevicesForTechnician(allDevices, activeTechId)
+                    _uiState.update { current ->
+                        val isEditing = current.editingGuideId != null
+                        val currentSelected = eligibleDevices.find { it.id == current.formSelectedDeviceId }
+                        val resolvedSelectedDevice = when {
+                            isEditing -> currentSelected
+                            currentSelected != null -> currentSelected
+                            else -> eligibleDevices.firstOrNull()
+                        }
+                        val nextSelectedId = when {
+                            isEditing -> current.formSelectedDeviceId
+                            resolvedSelectedDevice != null -> resolvedSelectedDevice.id
+                            else -> current.formSelectedDeviceId
+                        }
+                        val nextCategory = if (!isEditing && resolvedSelectedDevice != null && currentSelected == null) {
+                            if (resolvedSelectedDevice.type.contains("PC", ignoreCase = true)) "PC" else "Laptop"
+                        } else {
+                            current.formSelectedCategory
+                        }
+                        val nextModelSpec = if (!isEditing && resolvedSelectedDevice != null && currentSelected == null) {
+                            "${resolvedSelectedDevice.name} ${resolvedSelectedDevice.model}"
+                        } else {
+                            current.formModelSpec
+                        }
+                        current.copy(
+                            availableDevices = eligibleDevices,
+                            activeTechnicianId = activeTechId,
+                            formSelectedDeviceId = nextSelectedId,
+                            formSelectedCategory = nextCategory,
+                            formModelSpec = nextModelSpec
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun filterDevicesForTechnician(allDevices: List<Device>, activeTechId: String): List<Device> {
+        val ownDevices = allDevices.filter { it.technicianId.equals(activeTechId, ignoreCase = true) }
+        val preloadedDevices = allDevices.filter {
+            it.id in PRELOADED_DEVICE_IDS || it.technicianId == Constants.DEFAULT_TECH_ID
+        }
+        return (ownDevices + preloadedDevices).distinctBy { it.id }
+    }
+
+    private fun resolveActiveTechId(): String {
+        return _uiState.value.activeTechnicianId.ifBlank {
+            authRepository.currentTech.value.id.ifBlank { Constants.DEFAULT_TECH_ID }
         }
     }
 
@@ -267,10 +350,11 @@ class GuideViewModel(
     // =========================================================================
 
     fun startNewGuide(preselectedDevice: Device? = null, availableTechDevices: List<Device> = emptyList()) {
-        val activeTechId = authRepository.currentTech.value.id.ifBlank { Constants.DEFAULT_TECH_ID }
+        val activeTechId = resolveActiveTechId()
+        val candidateDevices = availableTechDevices.ifEmpty { _uiState.value.availableDevices }
         val targetDevice = preselectedDevice
-            ?: availableTechDevices.firstOrNull { it.technicianId == activeTechId }
-            ?: availableTechDevices.firstOrNull()
+            ?: candidateDevices.firstOrNull { it.technicianId.equals(activeTechId, ignoreCase = true) }
+            ?: candidateDevices.firstOrNull()
         val categoryLabel = if (targetDevice?.type?.contains("PC", ignoreCase = true) == true) "PC" else "Laptop"
         val modelSpecLabel = targetDevice?.let { "${it.name} ${it.model}" } ?: ""
 
@@ -386,12 +470,17 @@ class GuideViewModel(
 
     fun onFormDeviceSelected(deviceId: String, category: String, modelSpec: String) {
         if (_uiState.value.editingGuideId != null) return
-        _uiState.update {
-            it.copy(
-                formSelectedDeviceId = deviceId,
+        val cleanId = deviceId.trim()
+        _uiState.update { current ->
+            val nextDeviceError = if (cleanId.isNotBlank()) false else current.isGuideDeviceError
+            val hasRemainingErrors = current.isGuideTitleError || nextDeviceError || current.isStepsError
+            current.copy(
+                formSelectedDeviceId = cleanId,
                 formSelectedCategory = category,
                 formModelSpec = modelSpec,
-                isGuideDeviceError = if (deviceId.isNotBlank()) false else it.isGuideDeviceError
+                isGuideDeviceError = nextDeviceError,
+                showMandatoryValidationBanner = if (hasRemainingErrors) current.showMandatoryValidationBanner else false,
+                errorMessage = if (hasRemainingErrors) current.errorMessage else null
             )
         }
     }
@@ -650,13 +739,14 @@ class GuideViewModel(
     ): Boolean {
         val current = _uiState.value
         val title = current.formGuideTitle.trim()
-        val activeTechId = authRepository.currentTech.value.id.ifBlank { Constants.DEFAULT_TECH_ID }
-        val techDevices = availableDevices.filter { it.technicianId == activeTechId }
-            .ifEmpty { availableDevices }
+        val activeTechId = resolveActiveTechId()
+        val allKnownDevices = (current.availableDevices + availableDevices).distinctBy { it.id }
+        val selectedDeviceId = current.formSelectedDeviceId.trim()
+        val matchedDevice = allKnownDevices.find { it.id == selectedDeviceId }
 
         val titleValid = title.isNotEmpty()
-        val deviceValid = current.formSelectedDeviceId.isNotBlank() &&
-            (techDevices.isEmpty() || techDevices.any { it.id == current.formSelectedDeviceId } || current.editingGuideId != null)
+        val deviceValid = selectedDeviceId.isNotBlank() &&
+            (allKnownDevices.isEmpty() || matchedDevice != null || current.editingGuideId != null)
         val stepsValid = current.formSteps.isNotEmpty() && current.formSteps.all { it.title.trim().isNotEmpty() }
 
         if (!titleValid || !deviceValid || !stepsValid) {
@@ -676,7 +766,6 @@ class GuideViewModel(
             return false
         }
 
-        val matchedDevice = availableDevices.find { it.id == current.formSelectedDeviceId }
         val category = when {
             matchedDevice != null -> if (matchedDevice.type.contains("PC", ignoreCase = true)) "PC" else "Laptop"
             current.formSelectedCategory.contains("PC", ignoreCase = true) -> "PC"
@@ -797,6 +886,13 @@ class GuideViewModel(
 
     fun refreshGuides() {
         viewModelScope.launch {
+            guideRepository.refreshFromRemote()
+        }
+    }
+
+    fun syncDevicesForGuideForm() {
+        viewModelScope.launch {
+            deviceRepository?.refreshFromRemote()
             guideRepository.refreshFromRemote()
         }
     }

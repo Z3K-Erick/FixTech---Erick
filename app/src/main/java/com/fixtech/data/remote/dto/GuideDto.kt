@@ -5,6 +5,7 @@ import com.fixtech.data.local.entity.GuideEntity
 import com.fixtech.data.local.entity.GuideStepEntity
 import com.fixtech.domain.model.Guide
 import com.fixtech.domain.model.GuideStep
+import com.fixtech.integration.MediaPickerHelper
 
 data class GuideStepDto(
     val stepNumber: Int,
@@ -18,39 +19,45 @@ data class GuideStepDto(
     val imageUrl: String = "",
     val resourceUrl: String? = null
 ) {
-    fun toDomain(guideId: String): GuideStep = GuideStep(
-        id = "${guideId}_step_$stepNumber",
-        guideId = guideId,
-        stepNumber = stepNumber,
-        title = title,
-        description = description,
-        hasAlert = hasAlert,
-        alertType = alertType,
-        alertTitle = alertType,
-        alertMessage = alertMessage,
-        requiresConfirmation = requiresConfirmation,
-        confirmationText = confirmationText,
-        imageUrl = imageUrl,
-        imageUri = imageUrl.ifBlank { null },
-        resourceUrl = resourceUrl?.takeIf { it.isNotBlank() }
-    )
+    fun toDomain(guideId: String): GuideStep {
+        val normalizedImg = MediaPickerHelper.toRemoteImageUrlOrEmpty(imageUrl)
+        return GuideStep(
+            id = "${guideId}_step_$stepNumber",
+            guideId = guideId,
+            stepNumber = stepNumber,
+            title = title,
+            description = description,
+            hasAlert = hasAlert,
+            alertType = alertType,
+            alertTitle = alertType,
+            alertMessage = alertMessage,
+            requiresConfirmation = requiresConfirmation,
+            confirmationText = confirmationText,
+            imageUrl = normalizedImg,
+            imageUri = normalizedImg.ifBlank { null },
+            resourceUrl = resourceUrl?.takeIf { it.isNotBlank() }
+        )
+    }
 
-    fun toEntity(guideId: String): GuideStepEntity = GuideStepEntity(
-        id = "${guideId}_step_$stepNumber",
-        guideId = guideId,
-        stepNumber = stepNumber,
-        title = title,
-        description = description,
-        hasAlert = hasAlert,
-        alertType = alertType,
-        alertMessage = alertMessage,
-        requiresConfirmation = requiresConfirmation,
-        confirmationText = confirmationText,
-        alertTitle = alertType,
-        imageUrl = imageUrl,
-        imageUri = imageUrl.ifBlank { null },
-        resourceUrl = resourceUrl?.takeIf { it.isNotBlank() }
-    )
+    fun toEntity(guideId: String): GuideStepEntity {
+        val normalizedImg = MediaPickerHelper.toRemoteImageUrlOrEmpty(imageUrl)
+        return GuideStepEntity(
+            id = "${guideId}_step_$stepNumber",
+            guideId = guideId,
+            stepNumber = stepNumber,
+            title = title,
+            description = description,
+            hasAlert = hasAlert,
+            alertType = alertType,
+            alertMessage = alertMessage,
+            requiresConfirmation = requiresConfirmation,
+            confirmationText = confirmationText,
+            alertTitle = alertType,
+            imageUrl = normalizedImg,
+            imageUri = normalizedImg.ifBlank { null },
+            resourceUrl = resourceUrl?.takeIf { it.isNotBlank() }
+        )
+    }
 }
 
 data class GuideDto(
@@ -80,7 +87,7 @@ data class GuideDto(
         technicianId = technicianId,
         technicianName = technicianName,
         modelSpec = modelSpec,
-        imageUrl = imageUrl,
+        imageUrl = MediaPickerHelper.toRemoteImageUrlOrEmpty(imageUrl),
         steps = steps.map { it.toDomain(id) }
     )
 
@@ -96,7 +103,7 @@ data class GuideDto(
         technicianName = technicianName,
         category = category,
         modelSpec = modelSpec,
-        imageUrl = imageUrl
+        imageUrl = MediaPickerHelper.toRemoteImageUrlOrEmpty(imageUrl)
     )
 
     fun toStepEntities(): List<GuideStepEntity> = steps.mapIndexed { index, step ->

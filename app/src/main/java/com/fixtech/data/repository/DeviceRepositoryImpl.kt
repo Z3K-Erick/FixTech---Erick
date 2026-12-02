@@ -86,18 +86,23 @@ class DeviceRepositoryImpl(
     override suspend fun insertDevice(device: Device) {
         withContext(Dispatchers.IO) {
             val existedLocally = deviceDao.getAllDeviceIds().contains(device.id)
-            val resolvedImageUrl = MediaPickerHelper.uploadImageIfNeeded(
+            // Esperar (suspend) a que termine la subida de imagen ANTES de enviar POST/PUT /api/devices
+            val uploadedImageUrl = MediaPickerHelper.uploadImageIfNeeded(
                 context = appContext,
                 imageUri = device.imageUrl,
                 apiService = apiService
             )
-            val deviceToSave = device.copy(imageUrl = resolvedImageUrl)
+            val safeRemoteImageUrl = MediaPickerHelper.toRemoteImageUrlOrEmpty(uploadedImageUrl)
+            val deviceToSave = device.copy(imageUrl = safeRemoteImageUrl)
             deviceDao.insertDevice(deviceToSave.toEntity())
             try {
-                if (existedLocally) {
+                val remoteSaved = if (existedLocally) {
                     apiService?.updateDevice(deviceToSave.id, deviceToSave.toDto())
                 } else {
                     apiService?.createDevice(deviceToSave.toDto())
+                }
+                if (remoteSaved != null && remoteSaved.id.isNotBlank()) {
+                    deviceDao.insertDevice(remoteSaved.toEntity())
                 }
             } catch (_: Exception) {
                 // Sincronización silenciosa si el servidor no responde

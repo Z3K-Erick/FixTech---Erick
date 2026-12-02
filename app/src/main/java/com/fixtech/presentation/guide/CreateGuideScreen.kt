@@ -117,23 +117,33 @@ fun CreateGuideScreen(
 
     val isEditing = uiState.editingGuideId != null
 
-    // Solo dispositivos del técnico actual (Constants.DEFAULT_TECH_ID)
-    val techDevices = remember(homeState.catalogDevices) {
-        homeState.catalogDevices.filter { it.technicianId == Constants.DEFAULT_TECH_ID }
+    // Sincronizar dispositivos con Render al abrir la pantalla para mostrar precargados y recién creados
+    LaunchedEffect(Unit) {
+        guideViewModel.syncDevicesForGuideForm()
+    }
+
+    // Dispositivos observados directamente desde DeviceRepository en GuideViewModel
+    // (incluye tanto los creados por el técnico logueado en SessionManager como los precargados)
+    val techDevices = remember(uiState.availableDevices, homeState.catalogDevices, uiState.activeTechnicianId) {
+        if (uiState.availableDevices.isNotEmpty()) {
+            uiState.availableDevices
+        } else {
+            val activeId = uiState.activeTechnicianId.ifBlank { Constants.DEFAULT_TECH_ID }
+            val own = homeState.catalogDevices.filter { it.technicianId.equals(activeId, ignoreCase = true) }
+            val preloaded = homeState.catalogDevices.filter { it.technicianId == Constants.DEFAULT_TECH_ID }
+            (own + preloaded).distinctBy { it.id }
+        }
     }
 
     LaunchedEffect(techDevices, isEditing) {
-        if (!isEditing && techDevices.isNotEmpty()) {
-            val currentSelectedInTech = techDevices.find { it.id == uiState.formSelectedDeviceId }
-            if (currentSelectedInTech == null) {
-                val defaultDev = techDevices.first()
-                val catLabel = if (defaultDev.type.contains("PC", ignoreCase = true)) "PC" else "Laptop"
-                guideViewModel.onFormDeviceSelected(
-                    deviceId = defaultDev.id,
-                    category = catLabel,
-                    modelSpec = "${defaultDev.name} ${defaultDev.model}"
-                )
-            }
+        if (!isEditing && techDevices.isNotEmpty() && uiState.formSelectedDeviceId.isBlank()) {
+            val defaultDev = techDevices.first()
+            val catLabel = if (defaultDev.type.contains("PC", ignoreCase = true)) "PC" else "Laptop"
+            guideViewModel.onFormDeviceSelected(
+                deviceId = defaultDev.id,
+                category = catLabel,
+                modelSpec = "${defaultDev.name} ${defaultDev.model}"
+            )
         }
     }
 
@@ -389,6 +399,15 @@ fun CreateGuideScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.padding(horizontal = 14.dp)
                             ) {
+                                if (isSelected) {
+                                    Icon(
+                                        imageVector = Icons.Default.Check,
+                                        contentDescription = "Seleccionado",
+                                        tint = PrimaryBlue,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                }
                                 Text(
                                     text = "${device.name} ${device.model} (${catLabel})",
                                     fontSize = 12.sp,
@@ -844,7 +863,7 @@ fun CreateGuideScreen(
             Button(
                 onClick = {
                     guideViewModel.publishGuide(
-                        availableDevices = homeState.catalogDevices,
+                        availableDevices = techDevices,
                         onSuccess = { wasUpdated ->
                             Toast.makeText(
                                 context,

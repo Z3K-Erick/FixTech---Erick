@@ -1,5 +1,7 @@
 package com.fixtech.presentation.guide
 
+import com.fixtech.core.common.Constants
+import com.fixtech.domain.model.Device
 import com.fixtech.domain.model.Guide
 import com.fixtech.domain.model.GuideStep
 
@@ -252,9 +254,11 @@ data class GuideUiState(
     val progress: Float = 1f / defaultCatalogGuides.first().steps.size.toFloat(),
 
     // Create / Edit Guide Form State
+    val availableDevices: List<Device> = emptyList(),
+    val activeTechnicianId: String = Constants.DEFAULT_TECH_ID,
     val editingGuideId: String? = null,
     val formGuideTitle: String = "",
-    val formSelectedDeviceId: String = "dev_1",
+    val formSelectedDeviceId: String = "",
     val formSelectedCategory: String = "Laptop",
     val formSelectedDifficulty: String = "Medio",
     val formEstimatedTime: String = "",

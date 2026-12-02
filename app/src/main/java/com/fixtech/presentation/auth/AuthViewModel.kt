@@ -41,8 +41,11 @@ class AuthViewModel(
                 val currentTech = authRepository.currentTech.value
                 val emailOrId = currentTech.email.ifBlank { Constants.DEFAULT_TECH_ID }
                 val tech = authRepository.loginTech(emailOrId, "biometric")
+                val techSessionId = tech.id.ifBlank {
+                    if (tech.email.isNotBlank()) "tech_${tech.email.lowercase()}" else Constants.DEFAULT_TECH_ID
+                }
                 sessionManager?.saveSession(
-                    userId = if (tech.email.isNotBlank()) "tech_${tech.email.lowercase()}" else Constants.DEFAULT_TECH_ID,
+                    userId = techSessionId,
                     name = tech.fullName,
                     role = "TECH"
                 )

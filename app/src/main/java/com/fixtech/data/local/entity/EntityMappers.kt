@@ -6,6 +6,7 @@ import com.fixtech.domain.model.Device
 import com.fixtech.domain.model.Guide
 import com.fixtech.domain.model.GuideStep
 import com.fixtech.domain.model.User
+import com.fixtech.integration.MediaPickerHelper
 
 fun DeviceEntity.toDomain(
     isBookmarked: Boolean = false,
@@ -17,7 +18,7 @@ fun DeviceEntity.toDomain(
     type = type,
     technicianId = technicianId,
     technicianName = technicianName,
-    imageUrl = imageUrl,
+    imageUrl = MediaPickerHelper.normalizeImageUrl(imageUrl),
     ram = ram,
     storage = storage,
     processor = processor,
@@ -44,7 +45,8 @@ fun Device.toEntity(): DeviceEntity = DeviceEntity(
 )
 
 fun GuideStepEntity.toDomain(): GuideStep {
-    val resolvedImage = imageUri?.takeIf { it.isNotBlank() } ?: imageUrl
+    val rawImage = imageUri?.takeIf { it.isNotBlank() } ?: imageUrl
+    val resolvedImage = MediaPickerHelper.normalizeImageUrl(rawImage)
     return GuideStep(
         id = id,
         guideId = guideId,
@@ -105,7 +107,7 @@ fun GuideEntity.toDomain(
         technicianId = technicianId,
         technicianName = technicianName,
         modelSpec = modelSpec,
-        imageUrl = imageUrl,
+        imageUrl = MediaPickerHelper.normalizeImageUrl(imageUrl),
         steps = steps.sortedBy { it.stepNumber },
         isFavorite = isFavorite,
         pinnedAt = pinnedAt

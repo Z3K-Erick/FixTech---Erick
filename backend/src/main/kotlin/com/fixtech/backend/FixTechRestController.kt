@@ -11,6 +11,8 @@ import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.TimeUnit
+import org.springframework.http.CacheControl
 import org.springframework.http.HttpStatus
 import org.springframework.http.MediaType
 import org.springframework.http.ResponseEntity
@@ -143,6 +145,8 @@ class FixTechRestController(
     private val devices = CopyOnWriteArrayList<DeviceDto>()
     private val guides = CopyOnWriteArrayList<GuideDto>()
     private val imagesById = ConcurrentHashMap<String, ByteArray>()
+    private val publicBaseUrl: String = (System.getenv("PUBLIC_BASE_URL")?.trim()?.trimEnd('/')
+        ?.takeIf { it.isNotBlank() }) ?: "https://fixtech-erick.onrender.com"
     private val secureRandom = SecureRandom()
     private val httpClient: HttpClient = HttpClient.newBuilder()
         .connectTimeout(Duration.ofSeconds(10))
@@ -733,6 +737,25 @@ class FixTechRestController(
     // Imágenes compartidas entre dispositivos
     // =========================================================================
 
+    private fun buildPublicImageUrl(imageId: String): String {
+        return "$publicBaseUrl/api/images/$imageId"
+    }
+
+    private fun normalizeStoredImageUrl(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isBlank()) return ""
+        if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
+            return trimmed
+        }
+        if (trimmed.startsWith("/api/images/", ignoreCase = true) || trimmed.startsWith("api/images/", ignoreCase = true)) {
+            return "$publicBaseUrl/${trimmed.trimStart('/')}"
+        }
+        if (trimmed.startsWith("content://", ignoreCase = true) || trimmed.startsWith("file://", ignoreCase = true)) {
+            return ""
+        }
+        return trimmed
+    }
+
     @PostMapping("/images", consumes = [MediaType.APPLICATION_JSON_VALUE])
     fun uploadImageBase64(@RequestBody request: ImageUploadRequestDto): ResponseEntity<ImageUploadResponseDto> {
         val raw = request.base64.trim()
@@ -741,7 +764,7 @@ class FixTechRestController(
         }
         val cleaned = if (raw.contains(",")) raw.substringAfter(",") else raw
         val bytes = try {
-            Base64.getDecoder().decode(cleaned)
+            Base64.getMimeDecoder().decode(cleaned)
         } catch (_: IllegalArgumentException) {
             return ResponseEntity.badRequest().build()
         }
@@ -750,7 +773,7 @@ class FixTechRestController(
         }
         val imageId = UUID.randomUUID().toString()
         imagesById[imageId] = bytes
-        return ResponseEntity.ok(ImageUploadResponseDto(url = "/api/images/$imageId"))
+        return ResponseEntity.ok(ImageUploadResponseDto(url = buildPublicImageUrl(imageId)))
     }
 
     @PostMapping("/images", consumes = [MediaType.MULTIPART_FORM_DATA_VALUE])
@@ -761,7 +784,7 @@ class FixTechRestController(
         }
         val imageId = UUID.randomUUID().toString()
         imagesById[imageId] = bytes
-        return ResponseEntity.ok(ImageUploadResponseDto(url = "/api/images/$imageId"))
+        return ResponseEntity.ok(ImageUploadResponseDto(url = buildPublicImageUrl(imageId)))
     }
 
     @GetMapping("/images/{id}")
@@ -769,6 +792,8 @@ class FixTechRestController(
         val bytes = imagesById[id] ?: return ResponseEntity.notFound().build()
         return ResponseEntity.ok()
             .contentType(MediaType.IMAGE_JPEG)
+            .contentLength(bytes.size.toLong())
+            .cacheControl(CacheControl.maxAge(1, TimeUnit.DAYS).cachePublic())
             .body(bytes)
     }
 
@@ -784,7 +809,10 @@ class FixTechRestController(
     @PostMapping("/devices")
     fun createDevice(@RequestBody device: DeviceDto): DeviceDto {
         val resolvedId = device.id.ifBlank { "dev_${System.currentTimeMillis()}" }
-        val savedDevice = device.copy(id = resolvedId)
+        val savedDevice = device.copy(
+            id = resolvedId,
+            imageUrl = normalizeStoredImageUrl(device.imageUrl)
+        )
         upsertDeviceInList(savedDevice)
         return savedDevice
     }
@@ -792,7 +820,10 @@ class FixTechRestController(
     @PutMapping("/devices/{id}")
     fun updateDevice(@PathVariable id: String, @RequestBody device: DeviceDto): DeviceDto {
         val resolvedId = id.ifBlank { device.id.ifBlank { "dev_${System.currentTimeMillis()}" } }
-        val updatedDevice = device.copy(id = resolvedId)
+        val updatedDevice = device.copy(
+            id = resolvedId,
+            imageUrl = normalizeStoredImageUrl(device.imageUrl)
+        )
         upsertDeviceInList(updatedDevice)
         return updatedDevice
     }
@@ -848,9 +879,17 @@ class FixTechRestController(
 
     private fun normalizeGuide(guide: GuideDto, resolvedId: String): GuideDto {
         val normalizedSteps = guide.steps.mapIndexed { index, step ->
-            if (step.stepNumber <= 0) step.copy(stepNumber = index + 1) else step
+            val resolvedNumber = if (step.stepNumber <= 0) index + 1 else step.stepNumber
+            step.copy(
+                stepNumber = resolvedNumber,
+                imageUrl = normalizeStoredImageUrl(step.imageUrl)
+            )
         }
-        return guide.copy(id = resolvedId, steps = normalizedSteps)
+        return guide.copy(
+            id = resolvedId,
+            imageUrl = normalizeStoredImageUrl(guide.imageUrl),
+            steps = normalizedSteps
+        )
     }
 
     private fun upsertGuideInList(guide: GuideDto) {

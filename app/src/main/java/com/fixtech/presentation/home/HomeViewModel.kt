@@ -324,7 +324,10 @@ class HomeViewModel(
             return
         }
 
+        if (current.isSavingDevice) return
+
         viewModelScope.launch {
+            _uiState.update { it.copy(isSavingDevice = true, errorMessage = null) }
             try {
                 val roomDuplicate = deviceRepository.existsDuplicateDevice(
                     technicianId = techId,
@@ -335,6 +338,7 @@ class HomeViewModel(
                 if (roomDuplicate) {
                     _uiState.update {
                         it.copy(
+                            isSavingDevice = false,
                             isModelError = true,
                             isDuplicateModelError = true,
                             modelErrorText = DUPLICATE_DEVICE_ERROR,
@@ -372,12 +376,18 @@ class HomeViewModel(
                         isDuplicateModelError = false,
                         brandErrorText = null,
                         modelErrorText = null,
+                        isSavingDevice = false,
                         errorMessage = null
                     )
                 }
                 onSuccess()
             } catch (e: Exception) {
-                _uiState.update { it.copy(errorMessage = "Error al guardar el dispositivo") }
+                _uiState.update {
+                    it.copy(
+                        isSavingDevice = false,
+                        errorMessage = "Error al guardar el dispositivo"
+                    )
+                }
             }
         }
     }

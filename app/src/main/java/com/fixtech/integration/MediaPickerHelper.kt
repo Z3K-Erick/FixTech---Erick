@@ -8,6 +8,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Base64
+import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -131,6 +132,28 @@ object MediaPickerHelper {
         }
     }
 
+    fun normalizeImageUrl(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isBlank()) return ""
+        if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
+            return trimmed
+        }
+        if (trimmed.startsWith("/api/images/", ignoreCase = true) || trimmed.startsWith("api/images/", ignoreCase = true)) {
+            return "${AppContainer.BASE_URL.trimEnd('/')}/${trimmed.trimStart('/')}"
+        }
+        return trimmed
+    }
+
+    fun isRemoteImageUrl(url: String): Boolean {
+        val trimmed = url.trim()
+        return trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)
+    }
+
+    fun toRemoteImageUrlOrEmpty(rawUrl: String): String {
+        val normalized = normalizeImageUrl(rawUrl)
+        return if (isRemoteImageUrl(normalized)) normalized else ""
+    }
+
     fun compressImageToJpegBase64(
         context: Context,
         uriString: String,
@@ -138,10 +161,11 @@ object MediaPickerHelper {
         quality: Int = 82
     ): String? {
         return try {
+            val rawBytes = openImageInputStream(context, uriString)?.use { it.readBytes() }
+            if (rawBytes == null || rawBytes.isEmpty()) return null
+
             val boundsOptions = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            openImageInputStream(context, uriString)?.use { stream ->
-                BitmapFactory.decodeStream(stream, null, boundsOptions)
-            } ?: return null
+            BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, boundsOptions)
 
             val srcWidth = boundsOptions.outWidth
             val srcHeight = boundsOptions.outHeight
@@ -153,9 +177,8 @@ object MediaPickerHelper {
             }
 
             val decodeOptions = BitmapFactory.Options().apply { this.inSampleSize = inSampleSize }
-            val sampledBitmap = openImageInputStream(context, uriString)?.use { stream ->
-                BitmapFactory.decodeStream(stream, null, decodeOptions)
-            } ?: return null
+            val sampledBitmap = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, decodeOptions)
+                ?: return null
 
             val longestSide = max(sampledBitmap.width, sampledBitmap.height)
             val finalBitmap = if (longestSide > maxDimension) {
@@ -174,7 +197,8 @@ object MediaPickerHelper {
             finalBitmap.recycle()
 
             Base64.encodeToString(outputStream.toByteArray(), Base64.NO_WRAP)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.e("MediaPickerHelper", "Error compressing image: $uriString", e)
             null
         }
     }
@@ -184,30 +208,33 @@ object MediaPickerHelper {
         imageUri: String,
         apiService: FixTechApiService?
     ): String {
-        val trimmed = imageUri.trim()
-        if (trimmed.isBlank()) return ""
-        if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
-            return trimmed
-        }
-        if (context == null || apiService == null) return trimmed
+        val normalized = normalizeImageUrl(imageUri)
+        if (normalized.isBlank()) return ""
+        if (isRemoteImageUrl(normalized)) return normalized
+        if (context == null || apiService == null) return ""
 
         return withContext(Dispatchers.IO) {
-            try {
-                val base64 = compressImageToJpegBase64(context, trimmed) ?: return@withContext trimmed
-                val response = apiService.uploadImage(ImageUploadRequestDto(base64 = base64))
-                val relativeOrFull = response.url.trim()
-                if (relativeOrFull.isBlank()) {
-                    trimmed
-                } else if (relativeOrFull.startsWith("http://", ignoreCase = true) ||
-                    relativeOrFull.startsWith("https://", ignoreCase = true)
-                ) {
-                    relativeOrFull
-                } else {
-                    "${AppContainer.BASE_URL.trimEnd('/')}/${relativeOrFull.trimStart('/')}"
-                }
-            } catch (_: Exception) {
-                trimmed
+            val base64 = compressImageToJpegBase64(context, normalized)
+            if (base64.isNullOrBlank()) {
+                Log.e("MediaPickerHelper", "Failed to read/compress local image URI: $normalized")
+                return@withContext ""
             }
+
+            var lastError: Exception? = null
+            repeat(2) { attempt ->
+                try {
+                    val response = apiService.uploadImage(ImageUploadRequestDto(base64 = base64))
+                    val resolvedUrl = toRemoteImageUrlOrEmpty(response.url)
+                    if (resolvedUrl.isNotBlank()) {
+                        return@withContext resolvedUrl
+                    }
+                } catch (e: Exception) {
+                    lastError = e
+                    Log.w("MediaPickerHelper", "Image upload attempt ${attempt + 1} failed: ${e.message}")
+                }
+            }
+            Log.e("MediaPickerHelper", "All image upload attempts failed for $normalized", lastError)
+            ""
         }
     }
 }
