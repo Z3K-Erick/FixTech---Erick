@@ -17,6 +17,11 @@ local.properties
 *.hprof
 *.keystore
 *.jks
+keystore.properties
+Key-FixTech
+app/release/
+*.apk
+*.aab
 
 # Kotlin
 .kotlin/
