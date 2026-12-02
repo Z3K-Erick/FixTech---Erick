@@ -38,97 +38,120 @@ class AuthViewModel(
     fun onBiometricLoginSuccess(isTech: Boolean, onSuccess: () -> Unit = {}) {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null) }
-            if (isTech) {
-                val currentTech = authRepository.currentTech.value
-                if (currentTech.email.isBlank() || !currentTech.role.equals("TECH", ignoreCase = true)) {
-                    sessionManager?.clearBiometricCredentials(isTech = true)
-                    _uiState.update {
-                        it.copy(
-                            isLoading = false,
-                            errorMessage = "Inicia sesión primero con tu cuenta de técnico"
+            val credentials = sessionManager?.getBiometricCredentials(isTech = isTech)
+            if (credentials == null || credentials.email.isBlank() || credentials.userId.isBlank()) {
+                sessionManager?.clearBiometricCredentials(isTech = isTech)
+                sessionManager?.clearSession()
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = if (isTech) {
+                            "No hay credenciales biométricas válidas guardadas. Inicia sesión con tu correo y contraseña de técnico."
+                        } else {
+                            "No hay credenciales biométricas válidas guardadas. Inicia sesión con tu correo y contraseña."
+                        }
+                    )
+                }
+                return@launch
+            }
+
+            val expectedRole = if (isTech) "TECH" else "USER"
+            if (!credentials.role.equals(expectedRole, ignoreCase = true)) {
+                sessionManager?.clearBiometricCredentials(isTech = isTech)
+                sessionManager?.clearSession()
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = "Las credenciales biométricas no corresponden a este tipo de cuenta. Inicia sesión con tu correo y contraseña."
+                    )
+                }
+                return@launch
+            }
+
+            if (credentials.password.isNotBlank()) {
+                when (val loginResult = authRepository.login(credentials.email, credentials.password, expectedRole)) {
+                    is Resource.Success -> {
+                        val user = loginResult.data
+                        sessionManager?.saveSession(
+                            userId = user.id,
+                            name = user.fullName,
+                            role = expectedRole,
+                            avatarUrl = user.avatarUri
                         )
+                        _uiState.update { it.copy(isLoading = false, errorMessage = null) }
+                        onSuccess()
                     }
-                    return@launch
-                }
-                val techSessionId = currentTech.id.ifBlank {
-                    "tech_${currentTech.email.lowercase()}"
-                }
-                when (val checkResult = authRepository.verifyAccountExists(techSessionId)) {
                     is Resource.Error -> {
-                        val httpCode = (checkResult.exception as? retrofit2.HttpException)?.code()
-                        val accountMissing = httpCode == 401 || httpCode == 404 ||
-                            checkResult.message.contains("no existe", ignoreCase = true) ||
-                            checkResult.message.contains("eliminada", ignoreCase = true)
-                        if (accountMissing) {
-                            sessionManager?.clearBiometricCredentials(isTech = true)
+                        val httpCode = (loginResult.exception as? retrofit2.HttpException)?.code()
+                        val invalidOrMissing = httpCode == 401 || httpCode == 404 ||
+                            loginResult.message.contains("no existe", ignoreCase = true) ||
+                            loginResult.message.contains("incorrect", ignoreCase = true) ||
+                            loginResult.message.contains("eliminada", ignoreCase = true)
+                        if (invalidOrMissing) {
+                            sessionManager?.clearBiometricCredentials(isTech = isTech)
                             sessionManager?.clearSession()
                             _uiState.update {
                                 it.copy(
                                     isLoading = false,
-                                    errorMessage = "Esta cuenta ya no existe. Inicia sesión con tu correo y contraseña."
+                                    errorMessage = "Esta cuenta ya no existe o las credenciales cambiaron. Inicia sesión con tu correo y contraseña."
                                 )
                             }
-                            return@launch
-                        }
-                    }
-                    is Resource.Success, is Resource.Loading -> Unit
-                }
-                authRepository.restoreSession(
-                    userId = techSessionId,
-                    name = currentTech.fullName,
-                    role = "TECH"
-                )
-                sessionManager?.saveSession(
-                    userId = techSessionId,
-                    name = currentTech.fullName,
-                    role = "TECH"
-                )
-                _uiState.update { it.copy(isLoading = false, errorMessage = null) }
-                onSuccess()
-            } else {
-                val currentUser = authRepository.currentUser.value
-                if (currentUser.email.isBlank() || !currentUser.role.equals("USER", ignoreCase = true)) {
-                    sessionManager?.clearBiometricCredentials(isTech = false)
-                    _uiState.update {
-                        it.copy(
-                            isLoading = false,
-                            errorMessage = "Inicia sesión primero con tu correo y contraseña"
-                        )
-                    }
-                    return@launch
-                }
-                when (val checkResult = authRepository.verifyAccountExists(currentUser.id)) {
-                    is Resource.Error -> {
-                        val httpCode = (checkResult.exception as? retrofit2.HttpException)?.code()
-                        val accountMissing = httpCode == 401 || httpCode == 404 ||
-                            checkResult.message.contains("no existe", ignoreCase = true) ||
-                            checkResult.message.contains("eliminada", ignoreCase = true)
-                        if (accountMissing) {
-                            sessionManager?.clearBiometricCredentials(isTech = false)
-                            sessionManager?.clearSession()
+                        } else {
                             _uiState.update {
                                 it.copy(
                                     isLoading = false,
-                                    errorMessage = "Esta cuenta ya no existe. Inicia sesión con tu correo y contraseña."
+                                    errorMessage = loginResult.message
                                 )
                             }
-                            return@launch
                         }
                     }
-                    is Resource.Success, is Resource.Loading -> Unit
+                    is Resource.Loading -> Unit
                 }
-                authRepository.restoreSession(
-                    userId = currentUser.id,
-                    name = currentUser.fullName,
-                    role = "USER"
-                )
-                sessionManager?.saveSession(
-                    userId = currentUser.id,
-                    name = currentUser.fullName,
-                    role = "USER"
-                )
-                _uiState.update { it.copy(isLoading = false, errorMessage = null) }
-                onSuccess()
+                return@launch
+            }
+
+            // Compatibilidad con sesiones previas sin contraseña almacenada: validar existencia en servidor
+            when (val checkResult = authRepository.verifyAccountExists(credentials.userId)) {
+                is Resource.Success -> {
+                    val user = checkResult.data
+                    authRepository.restoreSession(
+                        userId = user.id,
+                        name = user.fullName.ifBlank { credentials.fullName },
+                        role = expectedRole
+                    )
+                    sessionManager?.saveSession(
+                        userId = user.id,
+                        name = user.fullName.ifBlank { credentials.fullName },
+                        role = expectedRole,
+                        avatarUrl = user.avatarUri
+                    )
+                    _uiState.update { it.copy(isLoading = false, errorMessage = null) }
+                    onSuccess()
+                }
+                is Resource.Error -> {
+                    val httpCode = (checkResult.exception as? retrofit2.HttpException)?.code()
+                    val accountMissing = httpCode == 401 || httpCode == 404 ||
+                        checkResult.message.contains("no existe", ignoreCase = true) ||
+                        checkResult.message.contains("eliminada", ignoreCase = true)
+                    if (accountMissing) {
+                        sessionManager?.clearBiometricCredentials(isTech = isTech)
+                        sessionManager?.clearSession()
+                        _uiState.update {
+                            it.copy(
+                                isLoading = false,
+                                errorMessage = "Esta cuenta ya no existe. Inicia sesión con tu correo y contraseña."
+                            )
+                        }
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                isLoading = false,
+                                errorMessage = checkResult.message
+                            )
+                        }
+                    }
+                }
+                is Resource.Loading -> Unit
             }
         }
     }

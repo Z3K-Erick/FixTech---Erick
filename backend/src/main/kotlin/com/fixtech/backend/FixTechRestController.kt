@@ -1,6 +1,8 @@
 package com.fixtech.backend
 
+import com.fasterxml.jackson.core.type.TypeReference
 import com.fasterxml.jackson.databind.ObjectMapper
+import jakarta.annotation.PostConstruct
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
@@ -10,13 +12,13 @@ import java.time.Duration
 import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 import org.springframework.http.CacheControl
 import org.springframework.http.HttpHeaders
 import org.springframework.http.HttpStatus
 import org.springframework.http.MediaType
 import org.springframework.http.ResponseEntity
+import org.springframework.transaction.annotation.Transactional
 import org.springframework.web.bind.annotation.CrossOrigin
 import org.springframework.web.bind.annotation.DeleteMapping
 import org.springframework.web.bind.annotation.GetMapping
@@ -51,6 +53,13 @@ data class SendCodeRequestDto(
 data class VerifyCodeRequestDto(
     val email: String = "",
     val code: String = ""
+)
+
+data class VerifyPasswordRequestDto(
+    val userId: String = "",
+    val email: String = "",
+    val role: String = "USER",
+    val password: String = ""
 )
 
 data class ForgotPasswordRequestDto(
@@ -159,38 +168,26 @@ data class GuideDto(
     val steps: List<GuideStepDto> = emptyList()
 )
 
-private data class StoredAccount(
-    val user: UserDto,
-    val password: String
-)
-
 private data class VerificationCodeEntry(
     val code: String,
     val expiresAtMillis: Long
-)
-
-private data class StoredFileEntry(
-    val bytes: ByteArray,
-    val contentType: String,
-    val fileName: String
 )
 
 @RestController
 @RequestMapping("/api")
 @CrossOrigin(origins = ["*"])
 class FixTechRestController(
-    private val objectMapper: ObjectMapper
+    private val objectMapper: ObjectMapper,
+    private val userRepository: UserRepository,
+    private val deviceRepository: DeviceRepository,
+    private val guideRepository: GuideRepository,
+    private val guideStepRepository: GuideStepRepository,
+    private val certificateRepository: CertificateRepository,
+    private val imageAssetRepository: ImageAssetRepository
 ) {
 
-    private val usersByKey = ConcurrentHashMap<String, StoredAccount>()
-    private val usersById = ConcurrentHashMap<String, UserDto>()
     private val verificationCodesByEmail = ConcurrentHashMap<String, VerificationCodeEntry>()
     private val passwordResetCodesByKey = ConcurrentHashMap<String, VerificationCodeEntry>()
-    private val devices = CopyOnWriteArrayList<DeviceDto>()
-    private val guides = CopyOnWriteArrayList<GuideDto>()
-    private val imagesById = ConcurrentHashMap<String, ByteArray>()
-    private val filesById = ConcurrentHashMap<String, StoredFileEntry>()
-    private val certificatesByTechId = ConcurrentHashMap<String, CopyOnWriteArrayList<CertificateDto>>()
     private val publicBaseUrl: String = (System.getenv("PUBLIC_BASE_URL")?.trim()?.trimEnd('/')
         ?.takeIf { it.isNotBlank() }) ?: "https://fixtech-erick.onrender.com"
     private val secureRandom = SecureRandom()
@@ -200,12 +197,22 @@ class FixTechRestController(
 
     companion object {
         private const val CODE_EXPIRATION_MILLIS = 10 * 60 * 1000L // 10 minutos
+        private const val ASSET_KIND_IMAGE = "IMAGE"
+        private const val ASSET_KIND_FILE = "FILE"
     }
 
-    init {
+    @PostConstruct
+    fun seedInitialDataIfEmpty() {
+        if (userRepository.count() > 0L) {
+            return
+        }
         seedUsers()
-        seedDevices()
-        seedGuides()
+        if (deviceRepository.count() == 0L) {
+            seedDevices()
+        }
+        if (guideRepository.count() == 0L) {
+            seedGuides()
+        }
     }
 
     private fun normalizeRole(rawRole: String): String {
@@ -217,11 +224,6 @@ class FixTechRestController(
 
     private fun accountKey(email: String, role: String): String {
         return "${normalizeRole(role)}:${email.trim().lowercase()}"
-    }
-
-    private fun storeAccount(account: StoredAccount) {
-        usersByKey[accountKey(account.user.email, account.user.role)] = account
-        usersById[account.user.id] = account.user
     }
 
     private fun resolveUserId(email: String, role: String): String {
@@ -237,282 +239,400 @@ class FixTechRestController(
         }
     }
 
+    private fun UserEntity.toDto(): UserDto = UserDto(
+        id = id,
+        fullName = fullName,
+        email = email,
+        role = role,
+        workshopCode = workshopCode,
+        profileImageUrl = normalizeStoredImageUrl(profileImageUrl)
+    )
+
+    private fun DeviceEntity.toDto(): DeviceDto = DeviceDto(
+        id = id,
+        name = name,
+        model = model,
+        type = type,
+        technicianId = technicianId,
+        technicianName = technicianName,
+        imageUrl = normalizeStoredImageUrl(imageUrl),
+        ram = ram,
+        storage = storage,
+        processor = processor
+    )
+
+    private fun DeviceDto.toEntity(): DeviceEntity = DeviceEntity(
+        id = id,
+        name = name,
+        model = model,
+        type = type,
+        technicianId = technicianId,
+        technicianName = technicianName,
+        imageUrl = normalizeStoredImageUrl(imageUrl),
+        ram = ram,
+        storage = storage,
+        processor = processor
+    )
+
+    private fun CertificateEntity.toDto(): CertificateDto = CertificateDto(
+        id = id,
+        technicianId = technicianId,
+        title = title,
+        institution = institution,
+        fileName = fileName,
+        fileUrl = normalizeStoredFileUrl(fileUrl),
+        mimeType = mimeType
+    )
+
+    private fun GuideStepEntity.toDto(): GuideStepDto = GuideStepDto(
+        stepNumber = stepNumber,
+        title = title,
+        description = description,
+        hasAlert = hasAlert,
+        alertType = alertType,
+        alertMessage = alertMessage,
+        requiresConfirmation = requiresConfirmation,
+        confirmationText = confirmationText,
+        imageUrl = normalizeStoredImageUrl(imageUrl),
+        resourceUrl = resourceUrl
+    )
+
+    private fun GuideEntity.toDto(steps: List<GuideStepEntity>): GuideDto {
+        val parsedTools: List<String> = try {
+            objectMapper.readValue(toolsJson, object : TypeReference<List<String>>() {})
+        } catch (_: Exception) {
+            emptyList()
+        }
+        return GuideDto(
+            id = id,
+            deviceId = deviceId,
+            title = title,
+            category = category,
+            difficulty = difficulty,
+            estimatedTime = estimatedTime,
+            toolsList = parsedTools,
+            precautions = precautions,
+            technicianId = technicianId,
+            technicianName = technicianName,
+            modelSpec = modelSpec,
+            imageUrl = normalizeStoredImageUrl(imageUrl),
+            steps = steps.sortedBy { it.stepNumber }.map { it.toDto() }
+        )
+    }
+
+    private fun saveGuideWithSteps(guide: GuideDto): GuideDto {
+        val toolsJson = try {
+            objectMapper.writeValueAsString(guide.toolsList)
+        } catch (_: Exception) {
+            "[]"
+        }
+        val entity = GuideEntity(
+            id = guide.id,
+            deviceId = guide.deviceId,
+            title = guide.title,
+            category = guide.category,
+            difficulty = guide.difficulty,
+            estimatedTime = guide.estimatedTime,
+            toolsJson = toolsJson,
+            precautions = guide.precautions,
+            technicianId = guide.technicianId,
+            technicianName = guide.technicianName,
+            modelSpec = guide.modelSpec,
+            imageUrl = normalizeStoredImageUrl(guide.imageUrl)
+        )
+        guideRepository.save(entity)
+        guideStepRepository.deleteAllByGuideId(guide.id)
+        val stepEntities = guide.steps.mapIndexed { index, step ->
+            val resolvedNumber = if (step.stepNumber <= 0) index + 1 else step.stepNumber
+            GuideStepEntity(
+                guideId = guide.id,
+                stepNumber = resolvedNumber,
+                title = step.title,
+                description = step.description,
+                hasAlert = step.hasAlert,
+                alertType = step.alertType,
+                alertMessage = step.alertMessage,
+                requiresConfirmation = step.requiresConfirmation,
+                confirmationText = step.confirmationText,
+                imageUrl = normalizeStoredImageUrl(step.imageUrl),
+                resourceUrl = step.resourceUrl
+            )
+        }
+        val savedSteps = guideStepRepository.saveAll(stepEntities)
+        return entity.toDto(savedSteps)
+    }
+
     private fun seedUsers() {
         val seedAccounts = listOf(
-            StoredAccount(
-                user = UserDto(
-                    id = "admin-current",
-                    fullName = "Carlos M.",
-                    email = "carlos@fixtech.com",
-                    role = "TECH",
-                    workshopCode = "123456"
-                ),
-                password = "123456"
+            UserEntity(
+                id = "admin-current",
+                fullName = "Carlos M.",
+                email = "carlos@fixtech.com",
+                password = "123456",
+                role = "TECH",
+                workshopCode = "123456",
+                profileImageUrl = ""
             ),
-            StoredAccount(
-                user = UserDto(
-                    id = "admin-other",
-                    fullName = "Ana R.",
-                    email = "ana@fixtech.com",
-                    role = "TECH",
-                    workshopCode = "123456"
-                ),
-                password = "123456"
+            UserEntity(
+                id = "admin-other",
+                fullName = "Ana R.",
+                email = "ana@fixtech.com",
+                password = "123456",
+                role = "TECH",
+                workshopCode = "123456",
+                profileImageUrl = ""
             ),
-            StoredAccount(
-                user = UserDto(
-                    id = "user_usuario@fixtech.com",
-                    fullName = "Usuario Demo",
-                    email = "usuario@fixtech.com",
-                    role = "USER",
-                    workshopCode = ""
-                ),
-                password = "123456"
+            UserEntity(
+                id = "user_usuario@fixtech.com",
+                fullName = "Usuario Demo",
+                email = "usuario@fixtech.com",
+                password = "123456",
+                role = "USER",
+                workshopCode = "",
+                profileImageUrl = ""
             )
         )
-        seedAccounts.forEach { storeAccount(it) }
+        userRepository.saveAll(seedAccounts)
     }
 
     private fun seedDevices() {
-        devices.addAll(
-            listOf(
-                DeviceDto(
-                    id = "dev_1",
-                    name = "Lenovo LOQ",
-                    model = "15IRH8",
-                    type = "Laptop",
-                    technicianId = "admin-current",
-                    technicianName = "Carlos M.",
-                    imageUrl = "",
-                    ram = "16 GB",
-                    storage = "512 GB SSD",
-                    processor = "Intel Core i5"
-                ),
-                DeviceDto(
-                    id = "dev_2",
-                    name = "Corsair One",
-                    model = "i300",
-                    type = "PC",
-                    technicianId = "admin-current",
-                    technicianName = "Carlos M.",
-                    imageUrl = "",
-                    ram = "32 GB",
-                    storage = "1 TB SSD",
-                    processor = "Intel Core i9"
-                ),
-                DeviceDto(
-                    id = "dev_3",
-                    name = "Lenovo LOQ",
-                    model = "15IRH8",
-                    type = "Laptop",
-                    technicianId = "admin-other",
-                    technicianName = "Ana R.",
-                    imageUrl = "",
-                    ram = "16 GB",
-                    storage = "512 GB SSD",
-                    processor = "AMD Ryzen 7"
-                ),
-                DeviceDto(
-                    id = "dev_4",
-                    name = "Corsair One",
-                    model = "i300",
-                    type = "PC",
-                    technicianId = "admin-other",
-                    technicianName = "Ana R.",
-                    imageUrl = "",
-                    ram = "32 GB",
-                    storage = "1 TB SSD",
-                    processor = "Intel Core i7"
-                )
+        val seedList = listOf(
+            DeviceDto(
+                id = "dev_1",
+                name = "Lenovo LOQ",
+                model = "15IRH8",
+                type = "Laptop",
+                technicianId = "admin-current",
+                technicianName = "Carlos M.",
+                imageUrl = "",
+                ram = "16 GB",
+                storage = "512 GB SSD",
+                processor = "Intel Core i5"
+            ),
+            DeviceDto(
+                id = "dev_2",
+                name = "Corsair One",
+                model = "i300",
+                type = "PC",
+                technicianId = "admin-current",
+                technicianName = "Carlos M.",
+                imageUrl = "",
+                ram = "32 GB",
+                storage = "1 TB SSD",
+                processor = "Intel Core i9"
+            ),
+            DeviceDto(
+                id = "dev_3",
+                name = "Lenovo LOQ",
+                model = "15IRH8",
+                type = "Laptop",
+                technicianId = "admin-other",
+                technicianName = "Ana R.",
+                imageUrl = "",
+                ram = "16 GB",
+                storage = "512 GB SSD",
+                processor = "AMD Ryzen 7"
+            ),
+            DeviceDto(
+                id = "dev_4",
+                name = "Corsair One",
+                model = "i300",
+                type = "PC",
+                technicianId = "admin-other",
+                technicianName = "Ana R.",
+                imageUrl = "",
+                ram = "32 GB",
+                storage = "1 TB SSD",
+                processor = "Intel Core i7"
             )
         )
+        deviceRepository.saveAll(seedList.map { it.toEntity() })
     }
 
     private fun seedGuides() {
-        guides.addAll(
-            listOf(
-                GuideDto(
-                    id = "guide_ram",
-                    deviceId = "dev_1",
-                    title = "Mejorar RAM o SSD",
-                    category = "Laptop",
-                    difficulty = "Medio",
-                    estimatedTime = "25 min",
-                    toolsList = listOf("Destornillador Phillips #0", "Pulsera antiestática", "Púa de apertura"),
-                    precautions = "Actualiza la memoria RAM o unidad SSD NVMe de tu portátil de forma segura protegiendo los componentes contra descargas electrostáticas.",
-                    technicianId = "admin-current",
-                    technicianName = "Carlos M.",
-                    modelSpec = "Lenovo LOQ 15IRH8",
-                    steps = listOf(
-                        GuideStepDto(
-                            stepNumber = 1,
-                            title = "Apaga el equipo y desconecta la batería",
-                            description = "Asegúrate de apagar el equipo completamente. Luego abre la tapa trasera y jala suavemente el cable de la batería para desconectarlo.",
-                            hasAlert = true,
-                            alertType = "Peligro",
-                            alertMessage = "No toques ninguna pieza sin antes desconectar la batería. Podrías dañar el equipo o lastimarte.",
-                            requiresConfirmation = true,
-                            confirmationText = "Batería desconectada"
-                        ),
-                        GuideStepDto(
-                            stepNumber = 2,
-                            title = "Ubica las ranuras de memoria",
-                            description = "Busca los módulos de RAM dentro del equipo. Son piezas rectangulares con seguros a los lados. Empuja las pestañas hacia afuera para soltarlos.",
-                            hasAlert = false,
-                            alertType = "Advertencia",
-                            alertMessage = "",
-                            requiresConfirmation = false,
-                            confirmationText = ""
-                        ),
-                        GuideStepDto(
-                            stepNumber = 3,
-                            title = "Instala la nueva memoria o SSD",
-                            description = "Inserta el módulo nuevo inclinado 45° y luego presiónalo hasta escuchar un clic. Asegúrate de que quede bien fijo antes de cerrar el equipo.",
-                            hasAlert = true,
-                            alertType = "Advertencia",
-                            alertMessage = "Manipula la memoria tomándola por los bordes. No toques los contactos dorados con los dedos.",
-                            requiresConfirmation = false,
-                            confirmationText = ""
-                        )
+        val seedList = listOf(
+            GuideDto(
+                id = "guide_ram",
+                deviceId = "dev_1",
+                title = "Mejorar RAM o SSD",
+                category = "Laptop",
+                difficulty = "Medio",
+                estimatedTime = "25 min",
+                toolsList = listOf("Destornillador Phillips #0", "Pulsera antiestática", "Púa de apertura"),
+                precautions = "Actualiza la memoria RAM o unidad SSD NVMe de tu portátil de forma segura protegiendo los componentes contra descargas electrostáticas.",
+                technicianId = "admin-current",
+                technicianName = "Carlos M.",
+                modelSpec = "Lenovo LOQ 15IRH8",
+                steps = listOf(
+                    GuideStepDto(
+                        stepNumber = 1,
+                        title = "Apaga el equipo y desconecta la batería",
+                        description = "Asegúrate de apagar el equipo completamente. Luego abre la tapa trasera y jala suavemente el cable de la batería para desconectarlo.",
+                        hasAlert = true,
+                        alertType = "Peligro",
+                        alertMessage = "No toques ninguna pieza sin antes desconectar la batería. Podrías dañar el equipo o lastimarte.",
+                        requiresConfirmation = true,
+                        confirmationText = "Batería desconectada"
+                    ),
+                    GuideStepDto(
+                        stepNumber = 2,
+                        title = "Ubica las ranuras de memoria",
+                        description = "Busca los módulos de RAM dentro del equipo. Son piezas rectangulares con seguros a los lados. Empuja las pestañas hacia afuera para soltarlos.",
+                        hasAlert = false,
+                        alertType = "Advertencia",
+                        alertMessage = "",
+                        requiresConfirmation = false,
+                        confirmationText = ""
+                    ),
+                    GuideStepDto(
+                        stepNumber = 3,
+                        title = "Instala la nueva memoria o SSD",
+                        description = "Inserta el módulo nuevo inclinado 45° y luego presiónalo hasta escuchar un clic. Asegúrate de que quede bien fijo antes de cerrar el equipo.",
+                        hasAlert = true,
+                        alertType = "Advertencia",
+                        alertMessage = "Manipula la memoria tomándola por los bordes. No toques los contactos dorados con los dedos.",
+                        requiresConfirmation = false,
+                        confirmationText = ""
                     )
-                ),
-                GuideDto(
-                    id = "guide_battery",
-                    deviceId = "dev_3",
-                    title = "Cambiar Batería",
-                    category = "Laptop",
-                    difficulty = "Bajo",
-                    estimatedTime = "20 min",
-                    toolsList = listOf("Destornillador Phillips #0", "Púa de apertura"),
-                    precautions = "Reemplazo paso a paso de batería interna desgastada para restaurar la autonomía de tu laptop.",
-                    technicianId = "admin-other",
-                    technicianName = "Ana R.",
-                    modelSpec = "Lenovo LOQ 15IRH8",
-                    steps = listOf(
-                        GuideStepDto(
-                            stepNumber = 1,
-                            title = "Retira los tornillos de la tapa",
-                            description = "Voltea el equipo y quita los tornillos de la tapa inferior con el destornillador. Guárdalos en un lugar seguro para no perderlos.",
-                            hasAlert = true,
-                            alertType = "Peligro",
-                            alertMessage = "Verifica que el equipo esté totalmente apagado y sin el cargador conectado antes de abrir la tapa.",
-                            requiresConfirmation = true,
-                            confirmationText = "Equipo apagado y desconectado"
-                        ),
-                        GuideStepDto(
-                            stepNumber = 2,
-                            title = "Abre la tapa con la púa",
-                            description = "Desliza la púa por el borde del equipo para separar la tapa. Ve despacio para no quebrar los ganchos de plástico.",
-                            hasAlert = true,
-                            alertType = "Información",
-                            alertMessage = "Si sientes mucha resistencia en algún punto, revisa que no falte quitar algún tornillo antes de forzar.",
-                            requiresConfirmation = false,
-                            confirmationText = ""
-                        ),
-                        GuideStepDto(
-                            stepNumber = 3,
-                            title = "Cambia la batería",
-                            description = "Desconecta el cable de la batería vieja y sácala. Coloca la batería nueva, conecta el cable y vuelve a cerrar la tapa.",
-                            hasAlert = false,
-                            alertType = "Advertencia",
-                            alertMessage = "",
-                            requiresConfirmation = false,
-                            confirmationText = ""
-                        )
+                )
+            ),
+            GuideDto(
+                id = "guide_battery",
+                deviceId = "dev_3",
+                title = "Cambiar Batería",
+                category = "Laptop",
+                difficulty = "Bajo",
+                estimatedTime = "20 min",
+                toolsList = listOf("Destornillador Phillips #0", "Púa de apertura"),
+                precautions = "Reemplazo paso a paso de batería interna desgastada para restaurar la autonomía de tu laptop.",
+                technicianId = "admin-other",
+                technicianName = "Ana R.",
+                modelSpec = "Lenovo LOQ 15IRH8",
+                steps = listOf(
+                    GuideStepDto(
+                        stepNumber = 1,
+                        title = "Retira los tornillos de la tapa",
+                        description = "Voltea el equipo y quita los tornillos de la tapa inferior con el destornillador. Guárdalos en un lugar seguro para no perderlos.",
+                        hasAlert = true,
+                        alertType = "Peligro",
+                        alertMessage = "Verifica que el equipo esté totalmente apagado y sin el cargador conectado antes de abrir la tapa.",
+                        requiresConfirmation = true,
+                        confirmationText = "Equipo apagado y desconectado"
+                    ),
+                    GuideStepDto(
+                        stepNumber = 2,
+                        title = "Abre la tapa con la púa",
+                        description = "Desliza la púa por el borde del equipo para separar la tapa. Ve despacio para no quebrar los ganchos de plástico.",
+                        hasAlert = true,
+                        alertType = "Información",
+                        alertMessage = "Si sientes mucha resistencia en algún punto, revisa que no falte quitar algún tornillo antes de forzar.",
+                        requiresConfirmation = false,
+                        confirmationText = ""
+                    ),
+                    GuideStepDto(
+                        stepNumber = 3,
+                        title = "Cambia la batería",
+                        description = "Desconecta el cable de la batería vieja y sácala. Coloca la batería nueva, conecta el cable y vuelve a cerrar la tapa.",
+                        hasAlert = false,
+                        alertType = "Advertencia",
+                        alertMessage = "",
+                        requiresConfirmation = false,
+                        confirmationText = ""
                     )
-                ),
-                GuideDto(
-                    id = "guide_cleaning",
-                    deviceId = "dev_2",
-                    title = "Limpieza Profunda",
-                    category = "PC",
-                    difficulty = "Alto",
-                    estimatedTime = "45 min",
-                    toolsList = listOf("Destornillador Phillips #0", "Pasta térmica", "Alcohol isopropílico", "Compresor de aire"),
-                    precautions = "Eliminación de polvo acumulado en ventiladores y cambio de pasta térmica en el procesador.",
-                    technicianId = "admin-current",
-                    technicianName = "Carlos M.",
-                    modelSpec = "Corsair One i300",
-                    steps = listOf(
-                        GuideStepDto(
-                            stepNumber = 1,
-                            title = "Abre el equipo y desconecta la energía",
-                            description = "Quita los tornillos, abre la tapa y desconecta la energía antes de tocar cualquier pieza interna.",
-                            hasAlert = true,
-                            alertType = "Peligro",
-                            alertMessage = "No uses el compresor cerca de los ojos y mantén el equipo sobre una superficie firme.",
-                            requiresConfirmation = true,
-                            confirmationText = "Energía desconectada"
-                        ),
-                        GuideStepDto(
-                            stepNumber = 2,
-                            title = "Sopla el polvo del ventilador",
-                            description = "Con el compresor de aire, sopla el ventilador y los conductos de ventilación en ráfagas cortas. Aleja el polvo del equipo.",
-                            hasAlert = false,
-                            alertType = "Advertencia",
-                            alertMessage = "",
-                            requiresConfirmation = false,
-                            confirmationText = ""
-                        ),
-                        GuideStepDto(
-                            stepNumber = 3,
-                            title = "Cambia la pasta térmica",
-                            description = "Con un hisopo con alcohol, limpia la pasta vieja del procesador. Aplica una pequeña gota de pasta nueva en el centro y vuelve a colocar el disipador.",
-                            hasAlert = true,
-                            alertType = "Advertencia",
-                            alertMessage = "No apliques demasiada pasta. Una gota del tamaño de un grano de arroz es suficiente.",
-                            requiresConfirmation = false,
-                            confirmationText = ""
-                        )
+                )
+            ),
+            GuideDto(
+                id = "guide_cleaning",
+                deviceId = "dev_2",
+                title = "Limpieza Profunda",
+                category = "PC",
+                difficulty = "Alto",
+                estimatedTime = "45 min",
+                toolsList = listOf("Destornillador Phillips #0", "Pasta térmica", "Alcohol isopropílico", "Compresor de aire"),
+                precautions = "Eliminación de polvo acumulado en ventiladores y cambio de pasta térmica en el procesador.",
+                technicianId = "admin-current",
+                technicianName = "Carlos M.",
+                modelSpec = "Corsair One i300",
+                steps = listOf(
+                    GuideStepDto(
+                        stepNumber = 1,
+                        title = "Abre el equipo y desconecta la energía",
+                        description = "Quita los tornillos, abre la tapa y desconecta la energía antes de tocar cualquier pieza interna.",
+                        hasAlert = true,
+                        alertType = "Peligro",
+                        alertMessage = "No uses el compresor cerca de los ojos y mantén el equipo sobre una superficie firme.",
+                        requiresConfirmation = true,
+                        confirmationText = "Energía desconectada"
+                    ),
+                    GuideStepDto(
+                        stepNumber = 2,
+                        title = "Sopla el polvo del ventilador",
+                        description = "Con el compresor de aire, sopla el ventilador y los conductos de ventilación en ráfagas cortas. Aleja el polvo del equipo.",
+                        hasAlert = false,
+                        alertType = "Advertencia",
+                        alertMessage = "",
+                        requiresConfirmation = false,
+                        confirmationText = ""
+                    ),
+                    GuideStepDto(
+                        stepNumber = 3,
+                        title = "Cambia la pasta térmica",
+                        description = "Con un hisopo con alcohol, limpia la pasta vieja del procesador. Aplica una pequeña gota de pasta nueva en el centro y vuelve a colocar el disipador.",
+                        hasAlert = true,
+                        alertType = "Advertencia",
+                        alertMessage = "No apliques demasiada pasta. Una gota del tamaño de un grano de arroz es suficiente.",
+                        requiresConfirmation = false,
+                        confirmationText = ""
                     )
-                ),
-                GuideDto(
-                    id = "guide_gpu",
-                    deviceId = "dev_4",
-                    title = "Revisión de GPU y Ventiladores",
-                    category = "PC",
-                    difficulty = "Medio",
-                    estimatedTime = "30 min",
-                    toolsList = listOf("Destornillador Phillips #0", "Compresor de aire", "Pulsera antiestática"),
-                    precautions = "Inspección de tarjeta gráfica, limpieza de ventiladores con aire comprimido y verificación del slot PCIe.",
-                    technicianId = "admin-other",
-                    technicianName = "Ana R.",
-                    modelSpec = "Corsair One i300",
-                    steps = listOf(
-                        GuideStepDto(
-                            stepNumber = 1,
-                            title = "Retira la tapa lateral del gabinete",
-                            description = "Desatornilla los dos tornillos de la tapa lateral y deslízala hacia atrás para abrirla. Coloca el gabinete sobre una superficie estable.",
-                            hasAlert = true,
-                            alertType = "Advertencia",
-                            alertMessage = "Antes de abrir el gabinete, asegúrate de haber desconectado el cable de corriente completamente.",
-                            requiresConfirmation = true,
-                            confirmationText = "Cable desconectado"
-                        ),
-                        GuideStepDto(
-                            stepNumber = 2,
-                            title = "Limpia los ventiladores con aire comprimido",
-                            description = "Sostén las aspas del ventilador con un dedo para que no giren. Sopla en ráfagas cortas para expulsar el polvo acumulado sin dañar los rodamientos.",
-                            hasAlert = false,
-                            alertType = "Información",
-                            alertMessage = "",
-                            requiresConfirmation = false,
-                            confirmationText = ""
-                        ),
-                        GuideStepDto(
-                            stepNumber = 3,
-                            title = "Verifica que la GPU esté bien encajada",
-                            description = "Empuja suavemente la tarjeta gráfica hacia abajo hasta escuchar el clic del seguro del slot PCIe. Reconecta los cables de alimentación de la GPU.",
-                            hasAlert = true,
-                            alertType = "Información",
-                            alertMessage = "Si la GPU no hace clic al encajar, no la fuerces. Revisa que el slot esté libre de obstrucciones.",
-                            requiresConfirmation = false,
-                            confirmationText = ""
-                        )
+                )
+            ),
+            GuideDto(
+                id = "guide_gpu",
+                deviceId = "dev_4",
+                title = "Revisión de GPU y Ventiladores",
+                category = "PC",
+                difficulty = "Medio",
+                estimatedTime = "30 min",
+                toolsList = listOf("Destornillador Phillips #0", "Compresor de aire", "Pulsera antiestática"),
+                precautions = "Inspección de tarjeta gráfica, limpieza de ventiladores con aire comprimido y verificación del slot PCIe.",
+                technicianId = "admin-other",
+                technicianName = "Ana R.",
+                modelSpec = "Corsair One i300",
+                steps = listOf(
+                    GuideStepDto(
+                        stepNumber = 1,
+                        title = "Retira la tapa lateral del gabinete",
+                        description = "Desatornilla los dos tornillos de la tapa lateral y deslízala hacia atrás para abrirla. Coloca el gabinete sobre una superficie estable.",
+                        hasAlert = true,
+                        alertType = "Advertencia",
+                        alertMessage = "Antes de abrir el gabinete, asegúrate de haber desconectado el cable de corriente completamente.",
+                        requiresConfirmation = true,
+                        confirmationText = "Cable desconectado"
+                    ),
+                    GuideStepDto(
+                        stepNumber = 2,
+                        title = "Limpia los ventiladores con aire comprimido",
+                        description = "Sostén las aspas del ventilador con un dedo para que no giren. Sopla en ráfagas cortas para expulsar el polvo acumulado sin dañar los rodamientos.",
+                        hasAlert = false,
+                        alertType = "Información",
+                        alertMessage = "",
+                        requiresConfirmation = false,
+                        confirmationText = ""
+                    ),
+                    GuideStepDto(
+                        stepNumber = 3,
+                        title = "Verifica que la GPU esté bien encajada",
+                        description = "Empuja suavemente la tarjeta gráfica hacia abajo hasta escuchar el clic del seguro del slot PCIe. Reconecta los cables de alimentación de la GPU.",
+                        hasAlert = true,
+                        alertType = "Información",
+                        alertMessage = "Si la GPU no hace clic al encajar, no la fuerces. Revisa que el slot esté libre de obstrucciones.",
+                        requiresConfirmation = false,
+                        confirmationText = ""
                     )
                 )
             )
         )
+        seedList.forEach { saveGuideWithSteps(it) }
     }
 
     // =========================================================================
@@ -535,9 +655,7 @@ class FixTechRestController(
             )
         }
 
-        val accountsForEmail = usersByKey.values.filter {
-            it.user.email.equals(email, ignoreCase = true)
-        }
+        val accountsForEmail = userRepository.findAllByEmailIgnoreCase(email)
 
         if (accountsForEmail.isEmpty()) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(
@@ -550,7 +668,7 @@ class FixTechRestController(
         }
 
         val existingAccount = accountsForEmail.find {
-            it.user.role.equals(normalizedRole, ignoreCase = true)
+            it.role.equals(normalizedRole, ignoreCase = true)
         }
 
         if (existingAccount == null) {
@@ -582,7 +700,51 @@ class FixTechRestController(
             AuthResponseDto(
                 success = true,
                 message = "Inicio de sesión exitoso",
-                user = existingAccount.user
+                user = existingAccount.toDto()
+            )
+        )
+    }
+
+    @PostMapping("/auth/verify-password")
+    fun verifyPassword(@RequestBody request: VerifyPasswordRequestDto): ResponseEntity<ApiMessageResponseDto> {
+        val userId = request.userId.trim()
+        val email = request.email.trim().lowercase()
+        val normalizedRole = normalizeRole(request.role)
+        val password = request.password.trim()
+
+        if (password.isBlank()) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(
+                ApiMessageResponseDto(
+                    success = false,
+                    message = "Ingresa tu contraseña actual"
+                )
+            )
+        }
+
+        val account = when {
+            userId.isNotBlank() -> userRepository.findFirstByIdIgnoreCase(userId)
+                ?: if (email.isNotBlank()) {
+                    userRepository.findFirstByEmailIgnoreCaseAndRoleIgnoreCase(email, normalizedRole)
+                } else {
+                    null
+                }
+            email.isNotBlank() -> userRepository.findFirstByEmailIgnoreCaseAndRoleIgnoreCase(email, normalizedRole)
+            else -> null
+        }
+
+        if (account == null || account.password != password) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(
+                ApiMessageResponseDto(
+                    success = false,
+                    message = "Contraseña incorrecta"
+                )
+            )
+        }
+
+        return ResponseEntity.ok(
+            ApiMessageResponseDto(
+                success = true,
+                message = "Contraseña verificada correctamente"
             )
         )
     }
@@ -625,7 +787,6 @@ class FixTechRestController(
             }
         }
 
-        // Fallback cuando RESEND_API_KEY no está configurada (o falla el envío SMTP/HTTP)
         return ResponseEntity.ok(
             ApiMessageResponseDto(
                 success = true,
@@ -727,9 +888,7 @@ class FixTechRestController(
             )
         }
 
-        val emailAlreadyExists = usersByKey.values.any {
-            it.user.email.equals(email, ignoreCase = true)
-        }
+        val emailAlreadyExists = userRepository.findAllByEmailIgnoreCase(email).isNotEmpty()
         if (emailAlreadyExists) {
             return ResponseEntity.status(HttpStatus.CONFLICT).body(
                 AuthResponseDto(
@@ -763,21 +922,23 @@ class FixTechRestController(
         }
 
         val resolvedId = resolveUserId(email, normalizedRole)
-        val nuevoUserDto = UserDto(
-            id = resolvedId,
-            fullName = name,
-            email = email,
-            role = normalizedRole,
-            workshopCode = if (normalizedRole == "TECH") verificationCode else ""
+        val savedEntity = userRepository.save(
+            UserEntity(
+                id = resolvedId,
+                fullName = name,
+                email = email,
+                password = password,
+                role = normalizedRole,
+                workshopCode = if (normalizedRole == "TECH") verificationCode else "",
+                profileImageUrl = ""
+            )
         )
-
-        storeAccount(StoredAccount(user = nuevoUserDto, password = password))
 
         return ResponseEntity.ok(
             AuthResponseDto(
                 success = true,
                 message = "Cuenta registrada correctamente",
-                user = nuevoUserDto
+                user = savedEntity.toDto()
             )
         )
     }
@@ -797,13 +958,7 @@ class FixTechRestController(
             )
         }
 
-        val key = accountKey(email, normalizedRole)
-        val existingAccount = usersByKey[key]
-            ?: usersByKey.values.find {
-                it.user.email.equals(email, ignoreCase = true) &&
-                    it.user.role.equals(normalizedRole, ignoreCase = true)
-            }
-
+        val existingAccount = userRepository.findFirstByEmailIgnoreCaseAndRoleIgnoreCase(email, normalizedRole)
         if (existingAccount == null) {
             val notFoundMsg = if (normalizedRole == "TECH") {
                 "No existe una cuenta de técnico registrada con ese correo electrónico"
@@ -819,6 +974,7 @@ class FixTechRestController(
             )
         }
 
+        val key = accountKey(email, normalizedRole)
         val generatedCode = (100000 + secureRandom.nextInt(900000)).toString()
         val expiresAt = System.currentTimeMillis() + CODE_EXPIRATION_MILLIS
         passwordResetCodesByKey[key] = VerificationCodeEntry(
@@ -887,14 +1043,8 @@ class FixTechRestController(
             )
         }
 
-        val key = accountKey(email, normalizedRole)
-        val existingEntry = usersByKey.entries.firstOrNull { (entryKey, account) ->
-            entryKey == key ||
-                (account.user.email.equals(email, ignoreCase = true) &&
-                    account.user.role.equals(normalizedRole, ignoreCase = true))
-        }
-
-        if (existingEntry == null) {
+        val existingAccount = userRepository.findFirstByEmailIgnoreCaseAndRoleIgnoreCase(email, normalizedRole)
+        if (existingAccount == null) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND).body(
                 ApiMessageResponseDto(
                     success = false,
@@ -903,6 +1053,7 @@ class FixTechRestController(
             )
         }
 
+        val key = accountKey(email, normalizedRole)
         val resetEntry = passwordResetCodesByKey[key]
         if (resetEntry == null || System.currentTimeMillis() > resetEntry.expiresAtMillis) {
             passwordResetCodesByKey.remove(key)
@@ -923,8 +1074,8 @@ class FixTechRestController(
             )
         }
 
-        usersByKey[existingEntry.key] = existingEntry.value.copy(password = newPassword)
-        usersById[existingEntry.value.user.id] = existingEntry.value.user
+        existingAccount.password = newPassword
+        userRepository.save(existingAccount)
         passwordResetCodesByKey.remove(key)
 
         return ResponseEntity.ok(
@@ -969,20 +1120,15 @@ class FixTechRestController(
 
     @GetMapping("/users")
     fun getUsers(): List<UserDto> {
-        return usersById.values.map { user ->
-            user.copy(profileImageUrl = normalizeStoredImageUrl(user.profileImageUrl))
-        }
+        return userRepository.findAll().map { it.toDto() }
     }
 
     @GetMapping("/users/{id}")
     fun getUserById(@PathVariable id: String): ResponseEntity<UserDto> {
         val cleanId = id.trim()
-        val user = usersById[cleanId]
-            ?: usersById.values.find { it.id.equals(cleanId, ignoreCase = true) }
+        val user = userRepository.findFirstByIdIgnoreCase(cleanId)
         return if (user != null) {
-            ResponseEntity.ok(
-                user.copy(profileImageUrl = normalizeStoredImageUrl(user.profileImageUrl))
-            )
+            ResponseEntity.ok(user.toDto())
         } else {
             ResponseEntity.notFound().build()
         }
@@ -999,90 +1145,73 @@ class FixTechRestController(
         }
 
         val normalizedPhotoUrl = normalizeStoredImageUrl(request.profileImageUrl)
-        val existingEntry = usersById.entries.firstOrNull { it.key.equals(cleanId, ignoreCase = true) }
-        val updatedUser = if (existingEntry != null) {
-            val existing = existingEntry.value
-            existing.copy(
-                fullName = request.fullName.trim().ifBlank { existing.fullName },
-                email = request.email.trim().lowercase().ifBlank { existing.email },
-                profileImageUrl = normalizedPhotoUrl.ifBlank { normalizeStoredImageUrl(existing.profileImageUrl) }
-            )
+        val existing = userRepository.findFirstByIdIgnoreCase(cleanId)
+        val entityToSave = if (existing != null) {
+            existing.fullName = request.fullName.trim().ifBlank { existing.fullName }
+            existing.email = request.email.trim().lowercase().ifBlank { existing.email }
+            existing.profileImageUrl = normalizedPhotoUrl.ifBlank { normalizeStoredImageUrl(existing.profileImageUrl) }
+            existing
         } else {
-            UserDto(
+            UserEntity(
                 id = cleanId,
                 fullName = request.fullName.trim(),
                 email = request.email.trim().lowercase(),
+                password = "",
                 role = normalizeRole(request.role),
                 workshopCode = request.workshopCode.trim(),
                 profileImageUrl = normalizedPhotoUrl
             )
         }
 
-        val targetId = existingEntry?.key ?: updatedUser.id
-        usersById[targetId] = updatedUser
-
-        usersByKey.entries.forEach { (key, account) ->
-            if (account.user.id.equals(targetId, ignoreCase = true) ||
-                (updatedUser.email.isNotBlank() &&
-                    account.user.email.equals(updatedUser.email, ignoreCase = true) &&
-                    account.user.role.equals(updatedUser.role, ignoreCase = true))
-            ) {
-                usersByKey[key] = account.copy(user = updatedUser)
-            }
-        }
-
-        return ResponseEntity.ok(updatedUser)
+        val saved = userRepository.save(entityToSave)
+        return ResponseEntity.ok(saved.toDto())
     }
 
     @DeleteMapping("/users/{id}")
+    @Transactional
     fun deleteUser(@PathVariable id: String): ResponseEntity<Void> {
         val cleanId = id.trim()
         if (cleanId.isBlank()) {
             return ResponseEntity.badRequest().build()
         }
 
-        // 1. Eliminar usuario de usersById, usersByKey y códigos pendientes
-        val matchedUser = usersById.remove(cleanId)
-            ?: usersById.entries.firstOrNull { it.key.equals(cleanId, ignoreCase = true) }?.let { entry ->
-                usersById.remove(entry.key)
-            }
+        // 1. Eliminar usuario y códigos pendientes
+        val matchedUser = userRepository.findFirstByIdIgnoreCase(cleanId)
         val resolvedId = matchedUser?.id ?: cleanId
 
-        usersByKey.entries.removeIf { (_, account) ->
-            account.user.id.equals(resolvedId, ignoreCase = true) ||
-                (matchedUser != null &&
-                    account.user.email.equals(matchedUser.email, ignoreCase = true) &&
-                    account.user.role.equals(matchedUser.role, ignoreCase = true))
-        }
-        if (matchedUser != null && matchedUser.email.isNotBlank()) {
-            verificationCodesByEmail.remove(matchedUser.email.trim().lowercase())
+        if (matchedUser != null) {
+            if (matchedUser.email.isNotBlank()) {
+                val normalizedEmail = matchedUser.email.trim().lowercase()
+                verificationCodesByEmail.remove(normalizedEmail)
+                passwordResetCodesByKey.remove(accountKey(normalizedEmail, matchedUser.role))
+            }
+            userRepository.delete(matchedUser)
         }
 
         // 2. Eliminar dispositivos donde technicianId == id y recopilar sus IDs
-        val removedDeviceIds = mutableSetOf<String>()
-        synchronized(devices) {
-            devices.forEach { device ->
-                if (device.technicianId.equals(resolvedId, ignoreCase = true)) {
-                    removedDeviceIds.add(device.id)
-                }
-            }
-            devices.removeIf { it.technicianId.equals(resolvedId, ignoreCase = true) }
+        val techDevices = deviceRepository.findAllByTechnicianIdIgnoreCase(resolvedId)
+        val removedDeviceIds = techDevices.map { it.id }.toSet()
+        if (techDevices.isNotEmpty()) {
+            deviceRepository.deleteAll(techDevices)
         }
 
-        // 3. Eliminar todas las guías creadas por el usuario o ligadas a sus dispositivos
-        synchronized(guides) {
-            guides.removeIf { guide ->
-                guide.technicianId.equals(resolvedId, ignoreCase = true) ||
-                    guide.deviceId in removedDeviceIds
-            }
+        // 3. Eliminar todas las guías creadas por el usuario o ligadas a sus dispositivos (y sus pasos)
+        val guidesToDelete = mutableMapOf<String, GuideEntity>()
+        guideRepository.findAllByTechnicianIdIgnoreCase(resolvedId).forEach { guidesToDelete[it.id] = it }
+        removedDeviceIds.forEach { devId ->
+            guideRepository.findAllByDeviceId(devId).forEach { guidesToDelete[it.id] = it }
+        }
+        guidesToDelete.values.forEach { guide ->
+            guideStepRepository.deleteAllByGuideId(guide.id)
+        }
+        if (guidesToDelete.isNotEmpty()) {
+            guideRepository.deleteAll(guidesToDelete.values)
         }
 
         // 4. Eliminar todos sus certificados
-        val certKeysToRemove = certificatesByTechId.keys.filter {
-            it.equals(resolvedId, ignoreCase = true) || it.equals(cleanId, ignoreCase = true)
-        }
-        certKeysToRemove.forEach { key ->
-            certificatesByTechId.remove(key)
+        certificateRepository.deleteAllByTechnicianIdIgnoreCase(resolvedId)
+        if (!cleanId.equals(resolvedId, ignoreCase = true)) {
+            certificateRepository.deleteAllByTechnicianIdIgnoreCase(cleanId)
         }
 
         return ResponseEntity.noContent().build()
@@ -1092,18 +1221,11 @@ class FixTechRestController(
     // Certificados por Técnico (GET / POST / DELETE)
     // =========================================================================
 
-    private fun resolveTechKeyForCertificates(rawId: String): String {
-        val cleanId = rawId.trim()
-        val matchedKey = certificatesByTechId.keys.find { it.equals(cleanId, ignoreCase = true) }
-        return matchedKey ?: cleanId
-    }
-
     @GetMapping("/users/{id}/certificates")
     fun getUserCertificates(@PathVariable id: String): List<CertificateDto> {
         val cleanId = id.trim()
         if (cleanId.isBlank()) return emptyList()
-        val key = resolveTechKeyForCertificates(cleanId)
-        return certificatesByTechId[key]?.toList() ?: emptyList()
+        return certificateRepository.findAllByTechnicianIdIgnoreCase(cleanId).map { it.toDto() }
     }
 
     @PostMapping("/users/{id}/certificates")
@@ -1122,7 +1244,7 @@ class FixTechRestController(
         }
         val resolvedFileName = certificate.fileName.trim().ifBlank { "certificado.pdf" }
         val resolvedMimeType = resolveContentType(certificate.mimeType, resolvedFileName)
-        val savedCertificate = certificate.copy(
+        val entity = CertificateEntity(
             id = resolvedId,
             technicianId = cleanTechId,
             title = cleanTitle,
@@ -1132,17 +1254,8 @@ class FixTechRestController(
             mimeType = resolvedMimeType
         )
 
-        val key = resolveTechKeyForCertificates(cleanTechId)
-        val list = certificatesByTechId.computeIfAbsent(key) { CopyOnWriteArrayList() }
-        synchronized(list) {
-            val existingIdx = list.indexOfFirst { it.id == savedCertificate.id }
-            if (existingIdx >= 0) {
-                list[existingIdx] = savedCertificate
-            } else {
-                list.add(savedCertificate)
-            }
-        }
-        return ResponseEntity.ok(savedCertificate)
+        val saved = certificateRepository.save(entity)
+        return ResponseEntity.ok(saved.toDto())
     }
 
     @DeleteMapping("/users/{id}/certificates/{certId}")
@@ -1150,16 +1263,14 @@ class FixTechRestController(
         @PathVariable id: String,
         @PathVariable certId: String
     ): ResponseEntity<Void> {
-        val cleanId = id.trim()
-        if (cleanId.isNotBlank()) {
-            val key = resolveTechKeyForCertificates(cleanId)
-            certificatesByTechId[key]?.removeIf { it.id == certId }
+        if (certId.isNotBlank() && certificateRepository.existsById(certId)) {
+            certificateRepository.deleteById(certId)
         }
         return ResponseEntity.noContent().build()
     }
 
     // =========================================================================
-    // Imágenes compartidas entre dispositivos
+    // Imágenes compartidas entre dispositivos (persistidas en PostgreSQL)
     // =========================================================================
 
     private fun buildPublicImageUrl(imageId: String): String {
@@ -1197,7 +1308,16 @@ class FixTechRestController(
             return ResponseEntity.badRequest().build()
         }
         val imageId = UUID.randomUUID().toString()
-        imagesById[imageId] = bytes
+        val fileName = request.fileName.trim().ifBlank { "image.jpg" }
+        imageAssetRepository.save(
+            ImageAssetEntity(
+                id = imageId,
+                kind = ASSET_KIND_IMAGE,
+                base64Data = Base64.getEncoder().encodeToString(bytes),
+                contentType = MediaType.IMAGE_JPEG_VALUE,
+                fileName = fileName
+            )
+        )
         return ResponseEntity.ok(ImageUploadResponseDto(url = buildPublicImageUrl(imageId)))
     }
 
@@ -1208,13 +1328,28 @@ class FixTechRestController(
             return ResponseEntity.badRequest().build()
         }
         val imageId = UUID.randomUUID().toString()
-        imagesById[imageId] = bytes
+        val fileName = file.originalFilename?.trim()?.takeIf { it.isNotBlank() } ?: "image.jpg"
+        imageAssetRepository.save(
+            ImageAssetEntity(
+                id = imageId,
+                kind = ASSET_KIND_IMAGE,
+                base64Data = Base64.getEncoder().encodeToString(bytes),
+                contentType = MediaType.IMAGE_JPEG_VALUE,
+                fileName = fileName
+            )
+        )
         return ResponseEntity.ok(ImageUploadResponseDto(url = buildPublicImageUrl(imageId)))
     }
 
     @GetMapping("/images/{id}")
     fun getImage(@PathVariable id: String): ResponseEntity<ByteArray> {
-        val bytes = imagesById[id] ?: return ResponseEntity.notFound().build()
+        val asset = imageAssetRepository.findFirstByIdAndKind(id, ASSET_KIND_IMAGE)
+            ?: return ResponseEntity.notFound().build()
+        val bytes = try {
+            Base64.getMimeDecoder().decode(asset.base64Data)
+        } catch (_: IllegalArgumentException) {
+            return ResponseEntity.notFound().build()
+        }
         return ResponseEntity.ok()
             .contentType(MediaType.IMAGE_JPEG)
             .contentLength(bytes.size.toLong())
@@ -1223,7 +1358,7 @@ class FixTechRestController(
     }
 
     // =========================================================================
-    // Archivos compartidos (PDF / Imágenes de certificados)
+    // Archivos compartidos (PDF / Imágenes de certificados, persistidos en DB)
     // =========================================================================
 
     private fun buildPublicFileUrl(fileId: String): String {
@@ -1282,10 +1417,14 @@ class FixTechRestController(
         val fileName = request.fileName.trim().ifBlank { "certificado.pdf" }
         val contentType = resolveContentType(request.contentType, fileName)
         val fileId = UUID.randomUUID().toString()
-        filesById[fileId] = StoredFileEntry(
-            bytes = bytes,
-            contentType = contentType,
-            fileName = fileName
+        imageAssetRepository.save(
+            ImageAssetEntity(
+                id = fileId,
+                kind = ASSET_KIND_FILE,
+                base64Data = Base64.getEncoder().encodeToString(bytes),
+                contentType = contentType,
+                fileName = fileName
+            )
         )
         return ResponseEntity.ok(
             FileUploadResponseDto(
@@ -1315,10 +1454,14 @@ class FixTechRestController(
             fileName
         )
         val fileId = UUID.randomUUID().toString()
-        filesById[fileId] = StoredFileEntry(
-            bytes = bytes,
-            contentType = contentType,
-            fileName = fileName
+        imageAssetRepository.save(
+            ImageAssetEntity(
+                id = fileId,
+                kind = ASSET_KIND_FILE,
+                base64Data = Base64.getEncoder().encodeToString(bytes),
+                contentType = contentType,
+                fileName = fileName
+            )
         )
         return ResponseEntity.ok(
             FileUploadResponseDto(
@@ -1332,19 +1475,25 @@ class FixTechRestController(
 
     @GetMapping("/files/{id}")
     fun getFile(@PathVariable id: String): ResponseEntity<ByteArray> {
-        val entry = filesById[id] ?: return ResponseEntity.notFound().build()
+        val asset = imageAssetRepository.findFirstByIdAndKind(id, ASSET_KIND_FILE)
+            ?: return ResponseEntity.notFound().build()
+        val bytes = try {
+            Base64.getMimeDecoder().decode(asset.base64Data)
+        } catch (_: IllegalArgumentException) {
+            return ResponseEntity.notFound().build()
+        }
         val mediaType = try {
-            MediaType.parseMediaType(entry.contentType)
+            MediaType.parseMediaType(asset.contentType)
         } catch (_: Exception) {
             MediaType.APPLICATION_OCTET_STREAM
         }
-        val safeFileName = entry.fileName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        val safeFileName = asset.fileName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
         return ResponseEntity.ok()
             .contentType(mediaType)
-            .contentLength(entry.bytes.size.toLong())
+            .contentLength(bytes.size.toLong())
             .header(HttpHeaders.CONTENT_DISPOSITION, "inline; filename=\"$safeFileName\"")
             .cacheControl(CacheControl.maxAge(1, TimeUnit.DAYS).cachePublic())
-            .body(entry.bytes)
+            .body(bytes)
     }
 
     // =========================================================================
@@ -1353,7 +1502,7 @@ class FixTechRestController(
 
     @GetMapping("/devices")
     fun getDevices(): List<DeviceDto> {
-        return devices.toList()
+        return deviceRepository.findAll().map { it.toDto() }
     }
 
     @PostMapping("/devices")
@@ -1363,8 +1512,7 @@ class FixTechRestController(
             id = resolvedId,
             imageUrl = normalizeStoredImageUrl(device.imageUrl)
         )
-        upsertDeviceInList(savedDevice)
-        return savedDevice
+        return deviceRepository.save(savedDevice.toEntity()).toDto()
     }
 
     @PutMapping("/devices/{id}")
@@ -1374,26 +1522,23 @@ class FixTechRestController(
             id = resolvedId,
             imageUrl = normalizeStoredImageUrl(device.imageUrl)
         )
-        upsertDeviceInList(updatedDevice)
-        return updatedDevice
+        return deviceRepository.save(updatedDevice.toEntity()).toDto()
     }
 
     @DeleteMapping("/devices/{id}")
+    @Transactional
     fun deleteDevice(@PathVariable id: String): ResponseEntity<Void> {
-        devices.removeIf { it.id == id }
-        guides.removeIf { it.deviceId == id }
-        return ResponseEntity.noContent().build()
-    }
-
-    private fun upsertDeviceInList(device: DeviceDto) {
-        synchronized(devices) {
-            val existingIndex = devices.indexOfFirst { it.id == device.id }
-            if (existingIndex >= 0) {
-                devices[existingIndex] = device
-            } else {
-                devices.add(device)
-            }
+        if (deviceRepository.existsById(id)) {
+            deviceRepository.deleteById(id)
         }
+        val relatedGuides = guideRepository.findAllByDeviceId(id)
+        relatedGuides.forEach { guide ->
+            guideStepRepository.deleteAllByGuideId(guide.id)
+        }
+        if (relatedGuides.isNotEmpty()) {
+            guideRepository.deleteAll(relatedGuides)
+        }
+        return ResponseEntity.noContent().build()
     }
 
     // =========================================================================
@@ -1402,28 +1547,37 @@ class FixTechRestController(
 
     @GetMapping("/guides")
     fun getGuides(): List<GuideDto> {
-        return guides.toList()
+        val allGuides = guideRepository.findAll()
+        if (allGuides.isEmpty()) return emptyList()
+        val stepsByGuideId = guideStepRepository.findAll().groupBy { it.guideId }
+        return allGuides.map { guide ->
+            guide.toDto(stepsByGuideId[guide.id].orEmpty())
+        }
     }
 
     @PostMapping("/guides")
+    @Transactional
     fun createGuide(@RequestBody guide: GuideDto): GuideDto {
         val resolvedId = guide.id.ifBlank { "guide_${System.currentTimeMillis()}" }
         val savedGuide = normalizeGuide(guide, resolvedId)
-        upsertGuideInList(savedGuide)
-        return savedGuide
+        return saveGuideWithSteps(savedGuide)
     }
 
     @PutMapping("/guides/{id}")
+    @Transactional
     fun updateGuide(@PathVariable id: String, @RequestBody guide: GuideDto): GuideDto {
         val resolvedId = id.ifBlank { guide.id.ifBlank { "guide_${System.currentTimeMillis()}" } }
         val updatedGuide = normalizeGuide(guide, resolvedId)
-        upsertGuideInList(updatedGuide)
-        return updatedGuide
+        return saveGuideWithSteps(updatedGuide)
     }
 
     @DeleteMapping("/guides/{id}")
+    @Transactional
     fun deleteGuide(@PathVariable id: String): ResponseEntity<Void> {
-        guides.removeIf { it.id == id }
+        guideStepRepository.deleteAllByGuideId(id)
+        if (guideRepository.existsById(id)) {
+            guideRepository.deleteById(id)
+        }
         return ResponseEntity.noContent().build()
     }
 
@@ -1440,16 +1594,5 @@ class FixTechRestController(
             imageUrl = normalizeStoredImageUrl(guide.imageUrl),
             steps = normalizedSteps
         )
-    }
-
-    private fun upsertGuideInList(guide: GuideDto) {
-        synchronized(guides) {
-            val existingIndex = guides.indexOfFirst { it.id == guide.id }
-            if (existingIndex >= 0) {
-                guides[existingIndex] = guide
-            } else {
-                guides.add(guide)
-            }
-        }
     }
 }

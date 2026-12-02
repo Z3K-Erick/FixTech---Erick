@@ -42,6 +42,7 @@ data class ProfileUiState(
     val uploadedCertificateName: String? = null,
     val isUploadingAvatar: Boolean = false,
     val isDeletingAccount: Boolean = false,
+    val isVerifyingDeletePassword: Boolean = false,
 
     // UI flags obligatorios
     val isLoading: Boolean = false,

@@ -139,6 +139,14 @@ fun ProfileScreen(
                     profileViewModel.deleteAccount(isTech = false) {
                         onLogout()
                     }
+                },
+                onVerifyPasswordAndDeleteAccount = { password, onError ->
+                    profileViewModel.verifyPasswordAndDeleteAccount(
+                        isTech = false,
+                        password = password,
+                        onSuccess = onLogout,
+                        onError = onError
+                    )
                 }
             )
         }
@@ -152,6 +160,7 @@ fun UserProfileContent(
     onUpdateAvatar: (String) -> Unit = {},
     onLogout: () -> Unit,
     onDeleteAccount: () -> Unit = {},
+    onVerifyPasswordAndDeleteAccount: (password: String, onError: (String) -> Unit) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -159,6 +168,7 @@ fun UserProfileContent(
         mutableStateOf(BiometricAuthHelper.isBiometricEnabled(context, isTech = false))
     }
     var showDeleteAccountDialog by remember { mutableStateOf(false) }
+    var showDeleteIdentityDialog by remember { mutableStateOf(false) }
 
     if (showDeleteAccountDialog) {
         AlertDialog(
@@ -193,7 +203,7 @@ fun UserProfileContent(
                 Button(
                     onClick = {
                         showDeleteAccountDialog = false
-                        onDeleteAccount()
+                        showDeleteIdentityDialog = true
                     },
                     enabled = !uiState.isDeletingAccount,
                     shape = RoundedCornerShape(10.dp),
@@ -203,7 +213,7 @@ fun UserProfileContent(
                     )
                 ) {
                     Text(
-                        text = "Eliminar cuenta",
+                        text = "Continuar",
                         fontWeight = FontWeight.SemiBold
                     )
                 }
@@ -224,6 +234,21 @@ fun UserProfileContent(
                         fontWeight = FontWeight.SemiBold
                     )
                 }
+            }
+        )
+    }
+
+    if (showDeleteIdentityDialog) {
+        DeleteAccountIdentityDialog(
+            isTech = false,
+            isBusy = uiState.isDeletingAccount || uiState.isVerifyingDeletePassword,
+            onDismiss = { showDeleteIdentityDialog = false },
+            onConfirmWithBiometric = {
+                showDeleteIdentityDialog = false
+                onDeleteAccount()
+            },
+            onConfirmWithPassword = { password, onError ->
+                onVerifyPasswordAndDeleteAccount(password, onError)
             }
         )
     }

@@ -36,6 +36,12 @@ interface AuthRepository {
         Resource.Error("Servicio de recuperación no disponible")
     suspend fun verifyAccountExists(userId: String): Result<User> =
         Resource.Error("Cuenta no encontrada")
+    suspend fun verifyPassword(
+        userId: String,
+        email: String,
+        role: String,
+        password: String
+    ): Result<Unit> = Resource.Error("Servicio de verificación no disponible")
     suspend fun loginUser(email: String, password: String): User
     suspend fun registerUser(fullName: String, email: String, password: String): User
     suspend fun loginTech(email: String, password: String): User

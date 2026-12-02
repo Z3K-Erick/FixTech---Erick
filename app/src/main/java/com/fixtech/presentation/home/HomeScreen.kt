@@ -228,6 +228,14 @@ fun HomeScreen(
                         profileViewModel.deleteAccount(isTech = false) {
                             onLogout()
                         }
+                    },
+                    onVerifyPasswordAndDeleteAccount = { password, onError ->
+                        profileViewModel.verifyPasswordAndDeleteAccount(
+                            isTech = false,
+                            password = password,
+                            onSuccess = onLogout,
+                            onError = onError
+                        )
                     }
                 )
             }

@@ -379,6 +379,48 @@ class ProfileViewModel(
         )
     }
 
+    fun verifyPasswordAndDeleteAccount(
+        isTech: Boolean,
+        password: String,
+        onSuccess: () -> Unit,
+        onError: (String) -> Unit
+    ) {
+        if (_uiState.value.isDeletingAccount || _uiState.value.isVerifyingDeletePassword) return
+        val trimmedPassword = password.trim()
+        if (trimmedPassword.isBlank()) {
+            onError("Ingresa tu contraseña actual")
+            return
+        }
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isVerifyingDeletePassword = true, errorMessage = null) }
+            val session = sessionManager?.sessionFlow?.firstOrNull()
+            val targetId = when {
+                session != null && session.userId.isNotBlank() -> session.userId.trim()
+                isTech -> authRepository.currentTech.value.id.trim()
+                else -> authRepository.currentUser.value.id.trim()
+            }
+            val targetEmail = if (isTech) {
+                authRepository.currentTech.value.email.trim()
+            } else {
+                authRepository.currentUser.value.email.trim()
+            }
+            val role = if (isTech) "TECH" else "USER"
+
+            when (val verifyResult = authRepository.verifyPassword(targetId, targetEmail, role, trimmedPassword)) {
+                is Resource.Success -> {
+                    _uiState.update { it.copy(isVerifyingDeletePassword = false) }
+                    deleteAccount(isTech = isTech, onSuccess = onSuccess)
+                }
+                is Resource.Error -> {
+                    _uiState.update { it.copy(isVerifyingDeletePassword = false) }
+                    onError(verifyResult.message.ifBlank { "Contraseña incorrecta" })
+                }
+                is Resource.Loading -> Unit
+            }
+        }
+    }
+
     fun deleteAccount(isTech: Boolean, onSuccess: () -> Unit) {
         if (_uiState.value.isDeletingAccount) return
         viewModelScope.launch {

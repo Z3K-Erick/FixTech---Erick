@@ -16,6 +16,7 @@ import com.fixtech.data.remote.dto.ResetPasswordRequestDto
 import com.fixtech.data.remote.dto.SendCodeRequestDto
 import com.fixtech.data.remote.dto.UserDto
 import com.fixtech.data.remote.dto.VerifyCodeRequestDto
+import com.fixtech.data.remote.dto.VerifyPasswordRequestDto
 import retrofit2.Response
 import retrofit2.http.Body
 import retrofit2.http.DELETE
@@ -34,6 +35,9 @@ interface FixTechApiService {
 
     @POST("api/auth/verify-code")
     suspend fun verifyVerificationCode(@Body request: VerifyCodeRequestDto): ApiMessageResponseDto
+
+    @POST("api/auth/verify-password")
+    suspend fun verifyPassword(@Body request: VerifyPasswordRequestDto): ApiMessageResponseDto
 
     @POST("api/auth/register")
     suspend fun register(@Body request: RegisterRequestDto): AuthResponseDto

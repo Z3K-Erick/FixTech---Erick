@@ -28,6 +28,14 @@ data class SessionState(
         get() = userId.isNotBlank() && role.isNotBlank()
 }
 
+data class BiometricCredentials(
+    val userId: String,
+    val email: String,
+    val password: String,
+    val role: String,
+    val fullName: String = ""
+)
+
 class SessionManager(context: Context) {
 
     private val appContext = context.applicationContext
@@ -41,6 +49,12 @@ class SessionManager(context: Context) {
         val BIOMETRIC_TECH_EMAIL = stringPreferencesKey("BIOMETRIC_TECH_EMAIL")
         val BIOMETRIC_USER_ID = stringPreferencesKey("BIOMETRIC_USER_ID")
         val BIOMETRIC_TECH_ID = stringPreferencesKey("BIOMETRIC_TECH_ID")
+        val BIOMETRIC_USER_PASSWORD = stringPreferencesKey("BIOMETRIC_USER_PASSWORD")
+        val BIOMETRIC_TECH_PASSWORD = stringPreferencesKey("BIOMETRIC_TECH_PASSWORD")
+        val BIOMETRIC_USER_ROLE = stringPreferencesKey("BIOMETRIC_USER_ROLE")
+        val BIOMETRIC_TECH_ROLE = stringPreferencesKey("BIOMETRIC_TECH_ROLE")
+        val BIOMETRIC_USER_NAME = stringPreferencesKey("BIOMETRIC_USER_NAME")
+        val BIOMETRIC_TECH_NAME = stringPreferencesKey("BIOMETRIC_TECH_NAME")
     }
 
     val sessionFlow: Flow<SessionState> = appContext.sessionDataStore.data
@@ -106,22 +120,70 @@ class SessionManager(context: Context) {
         }
     }
 
-    suspend fun saveBiometricAccount(userId: String, email: String, isTech: Boolean) {
+    suspend fun saveBiometricAccount(
+        userId: String,
+        email: String,
+        isTech: Boolean,
+        password: String = "",
+        role: String = if (isTech) "TECH" else "USER",
+        fullName: String = ""
+    ) {
         val cleanId = userId.trim()
         val cleanEmail = email.trim().lowercase()
+        val cleanPassword = password.trim()
+        val cleanRole = role.trim().uppercase().ifBlank { if (isTech) "TECH" else "USER" }
+        val cleanName = fullName.trim()
         appContext.sessionDataStore.edit { preferences ->
             if (isTech) {
                 if (cleanId.isNotBlank()) preferences[BIOMETRIC_TECH_ID] = cleanId
                 if (cleanEmail.isNotBlank()) preferences[BIOMETRIC_TECH_EMAIL] = cleanEmail
+                if (cleanPassword.isNotBlank()) preferences[BIOMETRIC_TECH_PASSWORD] = cleanPassword
+                preferences[BIOMETRIC_TECH_ROLE] = cleanRole
+                if (cleanName.isNotBlank()) preferences[BIOMETRIC_TECH_NAME] = cleanName
             } else {
                 if (cleanId.isNotBlank()) preferences[BIOMETRIC_USER_ID] = cleanId
                 if (cleanEmail.isNotBlank()) preferences[BIOMETRIC_USER_EMAIL] = cleanEmail
+                if (cleanPassword.isNotBlank()) preferences[BIOMETRIC_USER_PASSWORD] = cleanPassword
+                preferences[BIOMETRIC_USER_ROLE] = cleanRole
+                if (cleanName.isNotBlank()) preferences[BIOMETRIC_USER_NAME] = cleanName
             }
         }
     }
 
+    suspend fun getBiometricCredentials(isTech: Boolean): BiometricCredentials? {
+        if (!BiometricAuthHelper.isBiometricEnabled(appContext, isTech = isTech)) {
+            return null
+        }
+        val prefs = appContext.sessionDataStore.data
+            .catch { exception ->
+                if (exception is IOException) emit(emptyPreferences()) else throw exception
+            }
+            .firstOrNull() ?: return null
+
+        val userId = (if (isTech) prefs[BIOMETRIC_TECH_ID] else prefs[BIOMETRIC_USER_ID]).orEmpty().trim()
+        val email = (if (isTech) prefs[BIOMETRIC_TECH_EMAIL] else prefs[BIOMETRIC_USER_EMAIL]).orEmpty().trim()
+        val password = (if (isTech) prefs[BIOMETRIC_TECH_PASSWORD] else prefs[BIOMETRIC_USER_PASSWORD]).orEmpty().trim()
+        val role = (if (isTech) prefs[BIOMETRIC_TECH_ROLE] else prefs[BIOMETRIC_USER_ROLE])
+            .orEmpty()
+            .trim()
+            .ifBlank { if (isTech) "TECH" else "USER" }
+        val fullName = (if (isTech) prefs[BIOMETRIC_TECH_NAME] else prefs[BIOMETRIC_USER_NAME]).orEmpty().trim()
+
+        if (userId.isBlank() || email.isBlank()) {
+            return null
+        }
+        return BiometricCredentials(
+            userId = userId,
+            email = email,
+            password = password,
+            role = role,
+            fullName = fullName
+        )
+    }
+
     /**
-     * Desactiva la huella digital y borra por completo las credenciales biométricas almacenadas.
+     * Desactiva la huella digital y borra por completo las credenciales biométricas almacenadas
+     * (correo, contraseña, rol, nombre e ID).
      * Si [isTech] es null, limpia tanto el rol de usuario normal como el de técnico.
      */
     suspend fun clearBiometricCredentials(isTech: Boolean? = null) {
@@ -131,16 +193,28 @@ class SessionManager(context: Context) {
                 true -> {
                     preferences.remove(BIOMETRIC_TECH_ID)
                     preferences.remove(BIOMETRIC_TECH_EMAIL)
+                    preferences.remove(BIOMETRIC_TECH_PASSWORD)
+                    preferences.remove(BIOMETRIC_TECH_ROLE)
+                    preferences.remove(BIOMETRIC_TECH_NAME)
                 }
                 false -> {
                     preferences.remove(BIOMETRIC_USER_ID)
                     preferences.remove(BIOMETRIC_USER_EMAIL)
+                    preferences.remove(BIOMETRIC_USER_PASSWORD)
+                    preferences.remove(BIOMETRIC_USER_ROLE)
+                    preferences.remove(BIOMETRIC_USER_NAME)
                 }
                 null -> {
                     preferences.remove(BIOMETRIC_USER_ID)
                     preferences.remove(BIOMETRIC_USER_EMAIL)
+                    preferences.remove(BIOMETRIC_USER_PASSWORD)
+                    preferences.remove(BIOMETRIC_USER_ROLE)
+                    preferences.remove(BIOMETRIC_USER_NAME)
                     preferences.remove(BIOMETRIC_TECH_ID)
                     preferences.remove(BIOMETRIC_TECH_EMAIL)
+                    preferences.remove(BIOMETRIC_TECH_PASSWORD)
+                    preferences.remove(BIOMETRIC_TECH_ROLE)
+                    preferences.remove(BIOMETRIC_TECH_NAME)
                 }
             }
         }

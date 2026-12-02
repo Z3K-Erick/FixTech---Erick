@@ -20,6 +20,7 @@ import com.fixtech.data.remote.dto.ResetPasswordRequestDto
 import com.fixtech.data.remote.dto.SendCodeRequestDto
 import com.fixtech.data.remote.dto.UserDto
 import com.fixtech.data.remote.dto.VerifyCodeRequestDto
+import com.fixtech.data.remote.dto.VerifyPasswordRequestDto
 import com.fixtech.data.remote.dto.toDto
 import com.fixtech.domain.model.Certificate
 import com.fixtech.domain.model.User
@@ -178,7 +179,8 @@ class AuthRepositoryImpl(
                         fallbackEmail = trimmedEmail,
                         fallbackName = remoteUser.fullName,
                         fallbackRole = normalizedRole,
-                        fallbackWorkshopCode = remoteUser.workshopCode
+                        fallbackWorkshopCode = remoteUser.workshopCode,
+                        password = password
                     )
                     Resource.Success(savedUser)
                 } else {
@@ -229,7 +231,8 @@ class AuthRepositoryImpl(
                     fallbackEmail = trimmedEmail,
                     fallbackName = trimmedName,
                     fallbackRole = normalizedRole,
-                    fallbackWorkshopCode = trimmedCode
+                    fallbackWorkshopCode = trimmedCode,
+                    password = password
                 )
                 Resource.Success(savedUser)
             } else {
@@ -434,7 +437,8 @@ class AuthRepositoryImpl(
         fallbackEmail: String,
         fallbackName: String,
         fallbackRole: String,
-        fallbackWorkshopCode: String
+        fallbackWorkshopCode: String,
+        password: String = ""
     ): User {
         val role = remoteUser?.role?.ifBlank { fallbackRole } ?: fallbackRole
         val email = remoteUser?.email?.ifBlank { fallbackEmail } ?: fallbackEmail
@@ -445,17 +449,19 @@ class AuthRepositoryImpl(
         ).ifBlank { null }
 
         return if (role.equals("TECH", ignoreCase = true)) {
-            registerOrUpdateTechLocal(
+            registerTechLocal(
                 fullName = name,
                 email = email,
                 workshopCode = workshopCode,
+                password = password,
                 explicitId = remoteUser?.id,
                 remoteAvatarUrl = remoteAvatarUrl
             )
         } else {
-            registerOrUpdateUserLocal(
+            registerUserLocal(
                 fullName = name,
                 email = email,
+                password = password,
                 remoteAvatarUrl = remoteAvatarUrl
             )
         }
@@ -608,7 +614,10 @@ class AuthRepositoryImpl(
         sessionManager?.saveBiometricAccount(
             userId = resolvedId,
             email = trimmedEmail,
-            isTech = false
+            isTech = false,
+            password = password,
+            role = "USER",
+            fullName = trimmedName
         )
         return user
     }
@@ -699,7 +708,10 @@ class AuthRepositoryImpl(
         sessionManager?.saveBiometricAccount(
             userId = techAccountId,
             email = tech.email,
-            isTech = true
+            isTech = true,
+            password = password,
+            role = "TECH",
+            fullName = trimmedName
         )
         return tech
     }
@@ -823,6 +835,48 @@ class AuthRepositoryImpl(
         }
     }
 
+    override suspend fun verifyPassword(
+        userId: String,
+        email: String,
+        role: String,
+        password: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val trimmedPassword = password.trim()
+        if (trimmedPassword.isBlank()) {
+            return@withContext Resource.Error("Ingresa tu contraseña actual")
+        }
+        val api = apiService
+            ?: return@withContext Resource.Error("Servicio de verificación no disponible")
+
+        val normalizedRole = if (role.equals("TECH", ignoreCase = true)) "TECH" else "USER"
+        try {
+            val response = api.verifyPassword(
+                VerifyPasswordRequestDto(
+                    userId = userId.trim(),
+                    email = email.trim(),
+                    role = normalizedRole,
+                    password = trimmedPassword
+                )
+            )
+            if (response.success) {
+                Resource.Success(Unit)
+            } else {
+                Resource.Error(response.message.ifBlank { "Contraseña incorrecta" })
+            }
+        } catch (e: HttpException) {
+            val msg = extractHttpErrorMessage(e) ?: "Contraseña incorrecta"
+            Resource.Error(msg, e)
+        } catch (e: ConnectException) {
+            Resource.Error("No se pudo conectar con el servidor. Verifica tu conexión a internet.", e)
+        } catch (e: SocketTimeoutException) {
+            Resource.Error("El servidor tardó demasiado en responder. Intenta de nuevo.", e)
+        } catch (e: IOException) {
+            Resource.Error("Error de conexión con el servidor. Intenta de nuevo.", e)
+        } catch (e: Exception) {
+            Resource.Error("No se pudo verificar tu contraseña. Intenta de nuevo.", e)
+        }
+    }
+
     override suspend fun getUserById(userId: String): User? = withContext(Dispatchers.IO) {
         val cleanId = userId.trim()
         if (cleanId.isBlank()) return@withContext null
@@ -840,7 +894,10 @@ class AuthRepositoryImpl(
                 val normalizedRemoteAvatar = MediaPickerHelper.toRemoteImageUrlOrEmpty(
                     remoteUser.profileImageUrl
                 ).ifBlank { null }
-                val resolvedAvatar = normalizedRemoteAvatar ?: localExisting?.avatarUri
+                val normalizedLocalAvatar = MediaPickerHelper.toRemoteImageUrlOrEmpty(
+                    localExisting?.avatarUri.orEmpty()
+                ).ifBlank { null }
+                val resolvedAvatar = normalizedRemoteAvatar ?: normalizedLocalAvatar
                 val resolvedId = remoteUser.id.trim().ifBlank { cleanId }
                 val mergedEntity = remoteUser.copy(
                     id = resolvedId,
@@ -1140,9 +1197,9 @@ class AuthRepositoryImpl(
 
         if (_currentTech.value.id.equals(cleanId, ignoreCase = true)) {
             _currentTech.value = User(
-                id = Constants.DEFAULT_TECH_ID,
-                fullName = Constants.DEFAULT_TECH_NAME,
-                email = "carlos@fixtech.com",
+                id = "",
+                fullName = "",
+                email = "",
                 role = "TECH",
                 notificationsEnabled = true,
                 avatarUri = null

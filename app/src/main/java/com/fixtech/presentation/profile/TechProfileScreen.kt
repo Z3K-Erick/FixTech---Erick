@@ -191,6 +191,14 @@ fun TechProfileScreen(
                     profileViewModel.deleteAccount(isTech = true) {
                         onLogout()
                     }
+                },
+                onVerifyPasswordAndDeleteAccount = { password, onError ->
+                    profileViewModel.verifyPasswordAndDeleteAccount(
+                        isTech = true,
+                        password = password,
+                        onSuccess = onLogout,
+                        onError = onError
+                    )
                 }
             )
         }
@@ -218,6 +226,7 @@ fun TechProfileContent(
     onDismissCertNotice: () -> Unit = {},
     onLogout: () -> Unit,
     onDeleteAccount: () -> Unit = {},
+    onVerifyPasswordAndDeleteAccount: (password: String, onError: (String) -> Unit) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -227,6 +236,7 @@ fun TechProfileContent(
     var showCertificatesModal by remember { mutableStateOf(false) }
     var certificatePendingDeletion by remember { mutableStateOf<Certificate?>(null) }
     var showDeleteAccountDialog by remember { mutableStateOf(false) }
+    var showDeleteIdentityDialog by remember { mutableStateOf(false) }
 
     if (showDeleteAccountDialog) {
         AlertDialog(
@@ -261,7 +271,7 @@ fun TechProfileContent(
                 Button(
                     onClick = {
                         showDeleteAccountDialog = false
-                        onDeleteAccount()
+                        showDeleteIdentityDialog = true
                     },
                     enabled = !uiState.isDeletingAccount,
                     shape = RoundedCornerShape(10.dp),
@@ -271,7 +281,7 @@ fun TechProfileContent(
                     )
                 ) {
                     Text(
-                        text = "Eliminar cuenta",
+                        text = "Continuar",
                         fontWeight = FontWeight.SemiBold
                     )
                 }
@@ -292,6 +302,21 @@ fun TechProfileContent(
                         fontWeight = FontWeight.SemiBold
                     )
                 }
+            }
+        )
+    }
+
+    if (showDeleteIdentityDialog) {
+        DeleteAccountIdentityDialog(
+            isTech = true,
+            isBusy = uiState.isDeletingAccount || uiState.isVerifyingDeletePassword,
+            onDismiss = { showDeleteIdentityDialog = false },
+            onConfirmWithBiometric = {
+                showDeleteIdentityDialog = false
+                onDeleteAccount()
+            },
+            onConfirmWithPassword = { password, onError ->
+                onVerifyPasswordAndDeleteAccount(password, onError)
             }
         )
     }
