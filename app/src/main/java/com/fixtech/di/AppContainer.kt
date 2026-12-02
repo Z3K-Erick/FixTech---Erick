@@ -48,12 +48,12 @@ class AppContainer(context: Context) {
 
     private val okHttpClient: OkHttpClient by lazy {
         val loggingInterceptor = HttpLoggingInterceptor().apply {
-            level = HttpLoggingInterceptor.Level.BODY
+            level = HttpLoggingInterceptor.Level.BASIC
         }
         OkHttpClient.Builder()
-            .connectTimeout(4, TimeUnit.SECONDS)
-            .readTimeout(4, TimeUnit.SECONDS)
-            .writeTimeout(4, TimeUnit.SECONDS)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .writeTimeout(20, TimeUnit.SECONDS)
             .addInterceptor(loggingInterceptor)
             .build()
     }
@@ -78,14 +78,16 @@ class AppContainer(context: Context) {
     val deviceRepository: DeviceRepository by lazy {
         DeviceRepositoryImpl(
             deviceDao = database.deviceDao(),
-            apiService = apiService
+            apiService = apiService,
+            appContext = appContext
         )
     }
 
     val guideRepository: GuideRepository by lazy {
         GuideRepositoryImpl(
             guideDao = database.guideDao(),
-            apiService = apiService
+            apiService = apiService,
+            appContext = appContext
         )
     }
 

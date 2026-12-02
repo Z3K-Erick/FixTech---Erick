@@ -15,9 +15,11 @@ import com.fixtech.data.remote.dto.LoginRequestDto
 import com.fixtech.data.remote.dto.RegisterRequestDto
 import com.fixtech.data.remote.dto.SendCodeRequestDto
 import com.fixtech.data.remote.dto.UserDto
+import com.fixtech.data.remote.dto.VerifyCodeRequestDto
 import com.fixtech.domain.model.Certificate
 import com.fixtech.domain.model.User
 import com.fixtech.domain.repository.AuthRepository
+import com.google.gson.Gson
 import java.io.File
 import java.io.IOException
 import java.net.ConnectException
@@ -85,6 +87,18 @@ class AuthRepositoryImpl(
                         id = Constants.DEFAULT_TECH_ID,
                         fullName = Constants.DEFAULT_TECH_NAME,
                         email = "carlos@fixtech.com",
+                        role = "TECH",
+                        notificationsEnabled = true,
+                        avatarUri = null
+                    )
+                )
+            }
+            if (userDao.getUserById("admin-other") == null) {
+                userDao.upsertUser(
+                    UserEntity(
+                        id = "admin-other",
+                        fullName = "Ana R.",
+                        email = "ana@fixtech.com",
                         role = "TECH",
                         notificationsEnabled = true,
                         avatarUri = null
@@ -237,7 +251,8 @@ class AuthRepositoryImpl(
                 Resource.Error(response.message.ifBlank { "No se pudo registrar la cuenta" })
             }
         } catch (e: HttpException) {
-            Resource.Error("Datos de registro inválidos", e)
+            val serverMessage = extractHttpErrorMessage(e) ?: "Datos de registro inválidos"
+            Resource.Error(serverMessage, e)
         } catch (e: ConnectException) {
             // Fallback Resiliente (Modo Offline/Demo)
             val localUser = if (normalizedRole == "TECH") {
@@ -275,39 +290,76 @@ class AuthRepositoryImpl(
     override suspend fun sendVerificationCode(email: String): Result<ApiMessageResponseDto> =
         withContext(Dispatchers.IO) {
             val trimmedEmail = email.trim()
-            if (trimmedEmail.isBlank()) {
-                return@withContext Resource.Error("Ingresa tu correo electrónico para enviar el código")
+            if (trimmedEmail.isBlank() || !trimmedEmail.contains("@")) {
+                return@withContext Resource.Error("Ingresa un correo electrónico válido para enviar el código")
             }
 
             val api = apiService
-            if (api == null) {
-                return@withContext Resource.Success(
-                    ApiMessageResponseDto(
-                        success = true,
-                        message = "Código de confirmación enviado a $trimmedEmail",
-                        demoCode = "123456"
-                    )
-                )
-            }
+                ?: return@withContext Resource.Error("Servicio de verificación no disponible")
 
             try {
-                val response = api.sendVerificationCode(SendCodeRequestDto(email = trimmedEmail))
+                val response = api.requestVerificationCode(SendCodeRequestDto(email = trimmedEmail))
                 if (response.success) {
                     Resource.Success(response)
                 } else {
                     Resource.Error(response.message.ifBlank { "No se pudo enviar el código" })
                 }
+            } catch (e: HttpException) {
+                val msg = extractHttpErrorMessage(e) ?: "No se pudo generar el código de verificación"
+                Resource.Error(msg, e)
             } catch (e: Exception) {
-                // Fallback Resiliente (Modo Offline/Demo)
-                Resource.Success(
-                    ApiMessageResponseDto(
-                        success = true,
-                        message = "Código de confirmación enviado a $trimmedEmail",
-                        demoCode = "123456"
-                    )
-                )
+                Resource.Error("No se pudo conectar con el servidor para solicitar el código", e)
             }
         }
+
+    override suspend fun verifyVerificationCode(email: String, code: String): Result<ApiMessageResponseDto> =
+        withContext(Dispatchers.IO) {
+            val trimmedEmail = email.trim()
+            val trimmedCode = code.trim()
+            if (trimmedEmail.isBlank() || trimmedCode.isBlank()) {
+                return@withContext Resource.Error("Ingresa tu correo y el código de 6 dígitos")
+            }
+
+            val api = apiService
+                ?: return@withContext Resource.Error("Servicio de verificación no disponible")
+
+            try {
+                val response = api.verifyVerificationCode(
+                    VerifyCodeRequestDto(email = trimmedEmail, code = trimmedCode)
+                )
+                if (response.success) {
+                    Resource.Success(response)
+                } else {
+                    Resource.Error(response.message.ifBlank { "Código de verificación inválido o expirado" })
+                }
+            } catch (e: HttpException) {
+                val msg = extractHttpErrorMessage(e) ?: "Código de verificación inválido o expirado"
+                Resource.Error(msg, e)
+            } catch (e: Exception) {
+                Resource.Error("No se pudo validar el código con el servidor", e)
+            }
+        }
+
+    private fun extractHttpErrorMessage(e: HttpException): String? {
+        return try {
+            val body = e.response()?.errorBody()?.string().orEmpty()
+            if (body.isBlank()) return null
+            Gson().fromJson(body, ApiMessageResponseDto::class.java)?.message?.takeIf { it.isNotBlank() }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun resolveTechId(email: String, explicitId: String? = null): String {
+        if (!explicitId.isNullOrBlank()) return explicitId.trim()
+        val normalized = email.trim().lowercase()
+        return when (normalized) {
+            "" -> Constants.DEFAULT_TECH_ID
+            "carlos@fixtech.com" -> "admin-current"
+            "ana@fixtech.com" -> "admin-other"
+            else -> "tech_$normalized"
+        }
+    }
 
     private suspend fun persistRemoteUserAndSession(
         remoteUser: UserDto?,
@@ -325,7 +377,8 @@ class AuthRepositoryImpl(
             registerOrUpdateTechLocal(
                 fullName = name,
                 email = email,
-                workshopCode = workshopCode
+                workshopCode = workshopCode,
+                explicitId = remoteUser?.id
             )
         } else {
             registerOrUpdateUserLocal(
@@ -466,30 +519,21 @@ class AuthRepositoryImpl(
 
     private suspend fun loginTechLocal(email: String, password: String): User {
         val trimmedEmail = email.trim()
-        val techAccountId = if (trimmedEmail.isNotEmpty()) {
-            "tech_${trimmedEmail.lowercase()}"
-        } else {
-            Constants.DEFAULT_TECH_ID
-        }
+        val techAccountId = resolveTechId(trimmedEmail)
         val existingTech = userDao.getUserById(techAccountId)
             ?: userDao.getUserByEmailAndRole(trimmedEmail, "TECH")
-            ?: userDao.getUserById(Constants.DEFAULT_TECH_ID)
-
-        val matchesEmail = existingTech != null &&
-            (trimmedEmail.isEmpty() || existingTech.email.equals(trimmedEmail, ignoreCase = true))
 
         val resolvedName = when {
-            matchesEmail && existingTech!!.fullName.isNotBlank() -> existingTech.fullName
-            trimmedEmail.isNotEmpty() -> trimmedEmail.substringBefore("@").replaceFirstChar { it.uppercase() }
             existingTech != null && existingTech.fullName.isNotBlank() -> existingTech.fullName
+            trimmedEmail.isNotEmpty() -> trimmedEmail.substringBefore("@").replaceFirstChar { it.uppercase() }
             else -> Constants.DEFAULT_TECH_NAME
         }
-        val resolvedAvatar = if (matchesEmail) existingTech?.avatarUri else _currentTech.value.avatarUri
+        val resolvedAvatar = existingTech?.avatarUri
         val resolvedNotif = existingTech?.notificationsEnabled ?: true
         val resolvedWorkshop = existingTech?.workshopCode.orEmpty()
 
         val tech = User(
-            id = Constants.DEFAULT_TECH_ID,
+            id = techAccountId,
             fullName = resolvedName,
             email = trimmedEmail.ifBlank { existingTech?.email ?: "carlos@fixtech.com" },
             role = "TECH",
@@ -499,10 +543,6 @@ class AuthRepositoryImpl(
         )
 
         userDao.upsertUser(tech.toEntity())
-        if (trimmedEmail.isNotEmpty()) {
-            userDao.upsertUser(tech.copy(id = techAccountId).toEntity())
-        }
-
         _currentTech.value = tech
         sessionManager?.saveSession(
             userId = techAccountId,
@@ -515,42 +555,33 @@ class AuthRepositoryImpl(
     private suspend fun registerOrUpdateTechLocal(
         fullName: String,
         email: String,
-        workshopCode: String
+        workshopCode: String,
+        explicitId: String? = null
     ): User {
-        return registerTechLocal(fullName, email, workshopCode, "")
+        return registerTechLocal(fullName, email, workshopCode, "", explicitId)
     }
 
     private suspend fun registerTechLocal(
         fullName: String,
         email: String,
         workshopCode: String,
-        password: String
+        password: String,
+        explicitId: String? = null
     ): User {
         val trimmedEmail = email.trim()
-        val techAccountId = if (trimmedEmail.isNotEmpty()) {
-            "tech_${trimmedEmail.lowercase()}"
-        } else {
-            Constants.DEFAULT_TECH_ID
-        }
+        val techAccountId = resolveTechId(trimmedEmail, explicitId)
         val existingTech = userDao.getUserById(techAccountId)
             ?: userDao.getUserByEmailAndRole(trimmedEmail, "TECH")
-            ?: userDao.getUserById(Constants.DEFAULT_TECH_ID)
-
-        val matchesEmail = existingTech != null &&
-            (trimmedEmail.isEmpty() || existingTech.email.equals(trimmedEmail, ignoreCase = true))
 
         val trimmedName = fullName.trim().ifEmpty {
-            if (matchesEmail && existingTech!!.fullName.isNotBlank()) {
-                existingTech.fullName
-            } else {
-                trimmedEmail.substringBefore("@").replaceFirstChar { it.uppercase() }.ifEmpty { Constants.DEFAULT_TECH_NAME }
-            }
+            existingTech?.fullName?.takeIf { it.isNotBlank() }
+                ?: trimmedEmail.substringBefore("@").replaceFirstChar { it.uppercase() }.ifEmpty { Constants.DEFAULT_TECH_NAME }
         }
 
-        val resolvedAvatar = if (matchesEmail) existingTech?.avatarUri else _currentTech.value.avatarUri
+        val resolvedAvatar = existingTech?.avatarUri
 
         val tech = User(
-            id = Constants.DEFAULT_TECH_ID,
+            id = techAccountId,
             fullName = trimmedName,
             email = trimmedEmail.ifBlank { existingTech?.email ?: "carlos@fixtech.com" },
             role = "TECH",
@@ -560,10 +591,6 @@ class AuthRepositoryImpl(
         )
 
         userDao.upsertUser(tech.toEntity())
-        if (trimmedEmail.isNotEmpty()) {
-            userDao.upsertUser(tech.copy(id = techAccountId).toEntity())
-        }
-
         _currentTech.value = tech
         sessionManager?.saveSession(
             userId = techAccountId,
@@ -579,13 +606,14 @@ class AuthRepositoryImpl(
                 ?: userDao.getUserByEmailAndRole(userId.removePrefix("tech_"), "TECH")
                 ?: userDao.getUserById(Constants.DEFAULT_TECH_ID)
 
+            val resolvedId = existingTech?.id ?: userId.ifBlank { Constants.DEFAULT_TECH_ID }
             val resolvedName = existingTech?.fullName?.takeIf { it.isNotBlank() }
                 ?: name.ifBlank { Constants.DEFAULT_TECH_NAME }
             val resolvedEmail = existingTech?.email?.takeIf { it.isNotBlank() }
                 ?: userId.removePrefix("tech_").ifBlank { "carlos@fixtech.com" }
 
             val tech = User(
-                id = Constants.DEFAULT_TECH_ID,
+                id = resolvedId,
                 fullName = resolvedName,
                 email = resolvedEmail,
                 role = "TECH",
@@ -620,8 +648,26 @@ class AuthRepositoryImpl(
         }
     }
 
-    override suspend fun getUserById(userId: String): User? {
-        return userDao.getUserById(userId)?.toDomain()
+    override suspend fun getUserById(userId: String): User? = withContext(Dispatchers.IO) {
+        val cleanId = userId.trim()
+        if (cleanId.isBlank()) return@withContext null
+
+        val localExisting = userDao.getUserById(cleanId)
+        val api = apiService
+        if (api != null) {
+            try {
+                val remoteUser = api.getUserById(cleanId)
+                val mergedEntity = remoteUser.toEntity(
+                    notificationsEnabled = localExisting?.notificationsEnabled ?: true,
+                    avatarUri = localExisting?.avatarUri
+                )
+                userDao.upsertUser(mergedEntity)
+                return@withContext mergedEntity.toDomain()
+            } catch (_: Exception) {
+                // Fallback a Room si el servidor no responde o el usuario es solo local
+            }
+        }
+        localExisting?.toDomain()
     }
 
     override suspend fun updateUserNotifications(enabled: Boolean) {
@@ -637,10 +683,7 @@ class AuthRepositoryImpl(
     override suspend fun updateTechNotifications(enabled: Boolean) {
         val updated = _currentTech.value.copy(notificationsEnabled = enabled)
         _currentTech.value = updated
-        userDao.updateNotifications(Constants.DEFAULT_TECH_ID, enabled)
-        if (updated.email.isNotBlank()) {
-            userDao.updateNotifications("tech_${updated.email.trim().lowercase()}", enabled)
-        }
+        userDao.updateNotifications(updated.id, enabled)
     }
 
     override suspend fun updateUserAvatar(avatarUri: String?) {
@@ -660,10 +703,7 @@ class AuthRepositoryImpl(
         val updated = current.copy(avatarUri = avatarUri)
         _currentTech.value = updated
         userDao.upsertUser(updated.toEntity())
-        userDao.updateUserAvatar(Constants.DEFAULT_TECH_ID, avatarUri)
-        if (current.email.isNotBlank()) {
-            userDao.updateUserAvatar("tech_${current.email.trim().lowercase()}", avatarUri)
-        }
+        userDao.updateUserAvatar(current.id, avatarUri)
     }
 
     override suspend fun addCertificate(

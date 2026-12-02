@@ -1,5 +1,10 @@
 package com.fixtech.presentation.auth
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -30,16 +35,19 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.fixtech.core.ui.components.FixTechLogo
@@ -52,6 +60,7 @@ import com.fixtech.core.ui.theme.SurfaceDark
 import com.fixtech.core.ui.theme.TextPrimary
 import com.fixtech.core.ui.theme.TextSecondary
 import com.fixtech.di.FixTechViewModelFactory
+import com.fixtech.integration.VerificationNotificationHelper
 
 @Composable
 fun TechRegisterScreen(
@@ -60,7 +69,22 @@ fun TechRegisterScreen(
     onNavigateToUserRegister: () -> Unit = {},
     authViewModel: AuthViewModel = viewModel(factory = FixTechViewModelFactory)
 ) {
+    val context = LocalContext.current
     val uiState by authViewModel.uiState.collectAsStateWithLifecycle()
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        authViewModel.sendVerificationCode(uiState.techRegisterEmail)
+    }
+
+    LaunchedEffect(uiState.pendingNotificationCode) {
+        val code = uiState.pendingNotificationCode
+        if (!code.isNullOrBlank()) {
+            VerificationNotificationHelper.showVerificationCodeNotification(context, code)
+            authViewModel.consumePendingNotificationCode()
+        }
+    }
 
     val textFieldColors = OutlinedTextFieldDefaults.colors(
         focusedContainerColor = SurfaceDark,
@@ -178,12 +202,12 @@ fun TechRegisterScreen(
                     value = uiState.workshopCode,
                     onValueChange = authViewModel::onWorkshopCodeChanged,
                     label = { Text("Código de verificación de taller") },
-                    placeholder = { Text("Ej. FIX-8821", color = TextSecondary) },
+                    placeholder = { Text("Código de 6 dígitos", color = TextSecondary) },
                     singleLine = true,
                     isError = uiState.isWorkshopCodeError,
                     modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(10.dp),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     colors = textFieldColors
                 )
 
@@ -193,7 +217,17 @@ fun TechRegisterScreen(
                     modifier = Modifier
                         .size(48.dp)
                         .clickable(enabled = !uiState.isSendingCode) {
-                            authViewModel.sendVerificationCode(uiState.techRegisterEmail)
+                            val needsNotificationPermission =
+                                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                    ContextCompat.checkSelfPermission(
+                                        context,
+                                        Manifest.permission.POST_NOTIFICATIONS
+                                    ) != PackageManager.PERMISSION_GRANTED
+                            if (needsNotificationPermission) {
+                                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            } else {
+                                authViewModel.sendVerificationCode(uiState.techRegisterEmail)
+                            }
                         },
                     shape = RoundedCornerShape(10.dp),
                     color = SurfaceDark,
@@ -240,9 +274,7 @@ fun TechRegisterScreen(
             // Botón Principal: "Registrarse"
             Button(
                 onClick = {
-                    if (authViewModel.validateTechRegister()) {
-                        onRegisterSuccess()
-                    }
+                    authViewModel.validateTechRegister(onSuccess = onRegisterSuccess)
                 },
                 enabled = !uiState.isLoading,
                 modifier = Modifier

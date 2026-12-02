@@ -55,6 +55,11 @@ data class SendCodeRequestDto(
     val email: String
 )
 
+data class VerifyCodeRequestDto(
+    val email: String,
+    val code: String
+)
+
 data class RegisterRequestDto(
     val name: String,
     val email: String,
@@ -72,5 +77,14 @@ data class AuthResponseDto(
 data class ApiMessageResponseDto(
     val success: Boolean,
     val message: String,
-    val demoCode: String? = "123456"
+    val fallbackCode: String? = null
+)
+
+data class ImageUploadRequestDto(
+    val base64: String,
+    val fileName: String = "image.jpg"
+)
+
+data class ImageUploadResponseDto(
+    val url: String
 )

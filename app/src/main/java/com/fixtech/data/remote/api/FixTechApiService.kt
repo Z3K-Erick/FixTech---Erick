@@ -4,23 +4,40 @@ import com.fixtech.data.remote.dto.ApiMessageResponseDto
 import com.fixtech.data.remote.dto.AuthResponseDto
 import com.fixtech.data.remote.dto.DeviceDto
 import com.fixtech.data.remote.dto.GuideDto
+import com.fixtech.data.remote.dto.ImageUploadRequestDto
+import com.fixtech.data.remote.dto.ImageUploadResponseDto
 import com.fixtech.data.remote.dto.LoginRequestDto
 import com.fixtech.data.remote.dto.RegisterRequestDto
 import com.fixtech.data.remote.dto.SendCodeRequestDto
+import com.fixtech.data.remote.dto.UserDto
+import com.fixtech.data.remote.dto.VerifyCodeRequestDto
+import retrofit2.Response
 import retrofit2.http.Body
+import retrofit2.http.DELETE
 import retrofit2.http.GET
 import retrofit2.http.POST
+import retrofit2.http.PUT
+import retrofit2.http.Path
 
 interface FixTechApiService {
 
     @POST("api/auth/login")
     suspend fun login(@Body request: LoginRequestDto): AuthResponseDto
 
-    @POST("api/auth/send-code")
-    suspend fun sendVerificationCode(@Body request: SendCodeRequestDto): ApiMessageResponseDto
+    @POST("api/auth/request-code")
+    suspend fun requestVerificationCode(@Body request: SendCodeRequestDto): ApiMessageResponseDto
+
+    @POST("api/auth/verify-code")
+    suspend fun verifyVerificationCode(@Body request: VerifyCodeRequestDto): ApiMessageResponseDto
 
     @POST("api/auth/register")
     suspend fun register(@Body request: RegisterRequestDto): AuthResponseDto
+
+    @GET("api/users/{id}")
+    suspend fun getUserById(@Path("id") id: String): UserDto
+
+    @POST("api/images")
+    suspend fun uploadImage(@Body request: ImageUploadRequestDto): ImageUploadResponseDto
 
     @GET("api/devices")
     suspend fun getDevices(): List<DeviceDto>
@@ -28,9 +45,21 @@ interface FixTechApiService {
     @POST("api/devices")
     suspend fun createDevice(@Body device: DeviceDto): DeviceDto
 
+    @PUT("api/devices/{id}")
+    suspend fun updateDevice(@Path("id") id: String, @Body device: DeviceDto): DeviceDto
+
+    @DELETE("api/devices/{id}")
+    suspend fun deleteDevice(@Path("id") id: String): Response<Unit>
+
     @GET("api/guides")
     suspend fun getGuides(): List<GuideDto>
 
     @POST("api/guides")
     suspend fun createGuide(@Body guide: GuideDto): GuideDto
+
+    @PUT("api/guides/{id}")
+    suspend fun updateGuide(@Path("id") id: String, @Body guide: GuideDto): GuideDto
+
+    @DELETE("api/guides/{id}")
+    suspend fun deleteGuide(@Path("id") id: String): Response<Unit>
 }

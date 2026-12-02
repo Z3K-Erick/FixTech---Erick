@@ -1,5 +1,6 @@
 package com.fixtech.navigation
 
+import android.net.Uri
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
@@ -251,7 +252,8 @@ fun AppNavGraph() {
                 route = Routes.PublicTechProfile.route,
                 arguments = listOf(navArgument(Routes.PublicTechProfile.ARG_TECH_ID) { type = NavType.StringType })
             ) { backStackEntry ->
-                val techId = backStackEntry.arguments?.getString(Routes.PublicTechProfile.ARG_TECH_ID)
+                val rawTechId = backStackEntry.arguments?.getString(Routes.PublicTechProfile.ARG_TECH_ID)
+                val techId = rawTechId?.let { Uri.decode(it) }
                 PublicTechProfileScreen(
                     techIdArg = techId,
                     homeViewModel = homeViewModel,

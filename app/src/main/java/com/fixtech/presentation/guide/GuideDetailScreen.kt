@@ -66,6 +66,8 @@ import com.fixtech.core.ui.theme.TextSecondary
 import com.fixtech.core.ui.theme.WarningAmber
 import com.fixtech.di.FixTechViewModelFactory
 import com.fixtech.presentation.home.HomeViewModel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -82,6 +84,10 @@ fun GuideDetailScreen(
     LaunchedEffect(guideIdArg) {
         if (!guideIdArg.isNullOrBlank()) {
             guideViewModel.selectGuide(guideIdArg)
+        }
+        while (isActive) {
+            guideViewModel.refreshGuides()
+            delay(8_000L)
         }
     }
 

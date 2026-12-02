@@ -31,9 +31,10 @@ data class AuthUiState(
     val isWorkshopCodeError: Boolean = false,
     val isTechRegisterPasswordError: Boolean = false,
 
-    // Envío de código de confirmación (Retrofit + Fallback)
+    // Envío de código de confirmación (Backend + Notificación local fallback)
     val isSendingCode: Boolean = false,
     val verificationInfoMessage: String? = null,
+    val pendingNotificationCode: String? = null,
 
     // UI flags obligatorios (Bloque 3)
     val isLoading: Boolean = false,

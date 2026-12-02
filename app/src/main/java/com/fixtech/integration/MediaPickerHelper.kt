@@ -4,7 +4,10 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
+import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -57,8 +60,18 @@ import com.fixtech.core.ui.theme.SurfaceDark
 import com.fixtech.core.ui.theme.TextPrimary
 import com.fixtech.core.ui.theme.TextSecondary
 import com.fixtech.core.ui.theme.WarningAmber
+import com.fixtech.data.remote.api.FixTechApiService
+import com.fixtech.data.remote.dto.ImageUploadRequestDto
+import com.fixtech.di.AppContainer
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.InputStream
+import kotlin.math.max
+import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 object MediaPickerHelper {
 
@@ -101,6 +114,100 @@ object MediaPickerHelper {
             } catch (_: Exception) {
             }
             displayName to sourceUri.toString()
+        }
+    }
+
+    private fun openImageInputStream(context: Context, uriString: String): InputStream? {
+        return try {
+            val trimmed = uriString.trim()
+            if (trimmed.startsWith("content://") || trimmed.startsWith("file://")) {
+                context.contentResolver.openInputStream(Uri.parse(trimmed))
+            } else {
+                val file = File(trimmed)
+                if (file.exists()) FileInputStream(file) else null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun compressImageToJpegBase64(
+        context: Context,
+        uriString: String,
+        maxDimension: Int = 800,
+        quality: Int = 82
+    ): String? {
+        return try {
+            val boundsOptions = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            openImageInputStream(context, uriString)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, boundsOptions)
+            } ?: return null
+
+            val srcWidth = boundsOptions.outWidth
+            val srcHeight = boundsOptions.outHeight
+            if (srcWidth <= 0 || srcHeight <= 0) return null
+
+            var inSampleSize = 1
+            while ((srcWidth / inSampleSize) > maxDimension * 2 || (srcHeight / inSampleSize) > maxDimension * 2) {
+                inSampleSize *= 2
+            }
+
+            val decodeOptions = BitmapFactory.Options().apply { this.inSampleSize = inSampleSize }
+            val sampledBitmap = openImageInputStream(context, uriString)?.use { stream ->
+                BitmapFactory.decodeStream(stream, null, decodeOptions)
+            } ?: return null
+
+            val longestSide = max(sampledBitmap.width, sampledBitmap.height)
+            val finalBitmap = if (longestSide > maxDimension) {
+                val scale = maxDimension.toFloat() / longestSide.toFloat()
+                val targetW = (sampledBitmap.width * scale).roundToInt().coerceAtLeast(1)
+                val targetH = (sampledBitmap.height * scale).roundToInt().coerceAtLeast(1)
+                Bitmap.createScaledBitmap(sampledBitmap, targetW, targetH, true).also {
+                    if (it != sampledBitmap) sampledBitmap.recycle()
+                }
+            } else {
+                sampledBitmap
+            }
+
+            val outputStream = ByteArrayOutputStream()
+            finalBitmap.compress(Bitmap.CompressFormat.JPEG, quality, outputStream)
+            finalBitmap.recycle()
+
+            Base64.encodeToString(outputStream.toByteArray(), Base64.NO_WRAP)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    suspend fun uploadImageIfNeeded(
+        context: Context?,
+        imageUri: String,
+        apiService: FixTechApiService?
+    ): String {
+        val trimmed = imageUri.trim()
+        if (trimmed.isBlank()) return ""
+        if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
+            return trimmed
+        }
+        if (context == null || apiService == null) return trimmed
+
+        return withContext(Dispatchers.IO) {
+            try {
+                val base64 = compressImageToJpegBase64(context, trimmed) ?: return@withContext trimmed
+                val response = apiService.uploadImage(ImageUploadRequestDto(base64 = base64))
+                val relativeOrFull = response.url.trim()
+                if (relativeOrFull.isBlank()) {
+                    trimmed
+                } else if (relativeOrFull.startsWith("http://", ignoreCase = true) ||
+                    relativeOrFull.startsWith("https://", ignoreCase = true)
+                ) {
+                    relativeOrFull
+                } else {
+                    "${AppContainer.BASE_URL.trimEnd('/')}/${relativeOrFull.trimStart('/')}"
+                }
+            } catch (_: Exception) {
+                trimmed
+            }
         }
     }
 }

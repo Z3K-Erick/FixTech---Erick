@@ -29,6 +29,9 @@ class ProfileViewModel(
     private val _uiState = MutableStateFlow(ProfileUiState())
     val uiState: StateFlow<ProfileUiState> = _uiState.asStateFlow()
 
+    private val _publicTechProfile = MutableStateFlow(PublicTechProfileState())
+    val publicTechProfile: StateFlow<PublicTechProfileState> = _publicTechProfile.asStateFlow()
+
     init {
         observeRoomStreams()
     }
@@ -54,11 +57,13 @@ class ProfileViewModel(
         // 2. Técnico actual (Nombre real, correo real, avatar, etiqueta "Técnico Administrador")
         viewModelScope.launch {
             authRepository.currentTech.collect { tech ->
+                val resolvedId = tech.id.ifBlank { Constants.DEFAULT_TECH_ID }
                 val resolvedName = tech.fullName.ifBlank { Constants.DEFAULT_TECH_NAME }
                 val resolvedEmail = tech.email.ifBlank { "carlos.tech@fixtech.com" }
                 val initial = resolvedName.firstOrNull()?.uppercase() ?: "C"
                 _uiState.update {
                     it.copy(
+                        techId = resolvedId,
                         techName = resolvedName,
                         techEmail = resolvedEmail,
                         techInitial = initial,
@@ -100,7 +105,10 @@ class ProfileViewModel(
 
         // 5. Contador real de "Mis Equipos" del técnico desde Room
         viewModelScope.launch {
-            deviceRepository.observeTechDevicesCount(Constants.DEFAULT_TECH_ID)
+            authRepository.currentTech
+                .flatMapLatest { tech ->
+                    deviceRepository.observeTechDevicesCount(tech.id.ifBlank { Constants.DEFAULT_TECH_ID })
+                }
                 .catch { e ->
                     _uiState.update { it.copy(errorMessage = e.message) }
                 }
@@ -111,7 +119,10 @@ class ProfileViewModel(
 
         // 6. Contador real de "Mis Guías" del técnico desde Room
         viewModelScope.launch {
-            guideRepository.observeTechGuidesCount(Constants.DEFAULT_TECH_ID)
+            authRepository.currentTech
+                .flatMapLatest { tech ->
+                    guideRepository.observeTechGuidesCount(tech.id.ifBlank { Constants.DEFAULT_TECH_ID })
+                }
                 .catch { e ->
                     _uiState.update { it.copy(errorMessage = e.message) }
                 }
@@ -122,7 +133,10 @@ class ProfileViewModel(
 
         // 7. Lista y contador real de "Certificados" del técnico desde Room
         viewModelScope.launch {
-            authRepository.observeCertificatesForTech(Constants.DEFAULT_TECH_ID)
+            authRepository.currentTech
+                .flatMapLatest { tech ->
+                    authRepository.observeCertificatesForTech(tech.id.ifBlank { Constants.DEFAULT_TECH_ID })
+                }
                 .catch { e ->
                     _uiState.update { it.copy(errorMessage = e.message) }
                 }
@@ -135,6 +149,36 @@ class ProfileViewModel(
                         )
                     }
                 }
+        }
+    }
+
+    /**
+     * Carga el perfil público de un técnico específico por su technicianId desde backend/Room.
+     * Nunca lee datos del usuario en sesión (SessionManager).
+     */
+    fun loadPublicTechProfile(technicianId: String) {
+        val targetId = technicianId.trim()
+        if (targetId.isBlank()) return
+        _publicTechProfile.value = PublicTechProfileState(
+            technicianId = targetId,
+            fullName = "",
+            email = "",
+            avatarUri = null,
+            isLoading = true
+        )
+        viewModelScope.launch {
+            try {
+                val remoteOrLocalUser = authRepository.getUserById(targetId)
+                _publicTechProfile.value = PublicTechProfileState(
+                    technicianId = targetId,
+                    fullName = remoteOrLocalUser?.fullName.orEmpty(),
+                    email = remoteOrLocalUser?.email.orEmpty(),
+                    avatarUri = remoteOrLocalUser?.avatarUri,
+                    isLoading = false
+                )
+            } catch (_: Exception) {
+                _publicTechProfile.update { it.copy(isLoading = false) }
+            }
         }
     }
 
@@ -187,8 +231,9 @@ class ProfileViewModel(
         _uiState.update { it.copy(isUploadingCertificate = true, errorMessage = null) }
         viewModelScope.launch {
             try {
+                val activeTechId = authRepository.currentTech.value.id.ifBlank { Constants.DEFAULT_TECH_ID }
                 authRepository.addCertificate(
-                    technicianId = Constants.DEFAULT_TECH_ID,
+                    technicianId = activeTechId,
                     title = cleanTitle,
                     institution = cleanInstitution,
                     fileName = cleanFileName,

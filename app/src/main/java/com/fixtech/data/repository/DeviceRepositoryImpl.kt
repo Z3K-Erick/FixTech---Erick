@@ -1,5 +1,6 @@
 package com.fixtech.data.repository
 
+import android.content.Context
 import com.fixtech.data.local.dao.DeviceDao
 import com.fixtech.data.local.entity.DeviceEntity
 import com.fixtech.data.local.entity.UserFavoriteDeviceEntity
@@ -9,6 +10,7 @@ import com.fixtech.data.remote.api.FixTechApiService
 import com.fixtech.data.remote.dto.toDto
 import com.fixtech.domain.model.Device
 import com.fixtech.domain.repository.DeviceRepository
+import com.fixtech.integration.MediaPickerHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -19,7 +21,8 @@ import kotlinx.coroutines.withContext
 
 class DeviceRepositoryImpl(
     private val deviceDao: DeviceDao,
-    private val apiService: FixTechApiService? = null
+    private val apiService: FixTechApiService? = null,
+    private val appContext: Context? = null
 ) : DeviceRepository {
 
     private val repositoryScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -81,18 +84,35 @@ class DeviceRepositoryImpl(
     }
 
     override suspend fun insertDevice(device: Device) {
-        deviceDao.insertDevice(device.toEntity())
-        repositoryScope.launch {
+        withContext(Dispatchers.IO) {
+            val existedLocally = deviceDao.getAllDeviceIds().contains(device.id)
+            val resolvedImageUrl = MediaPickerHelper.uploadImageIfNeeded(
+                context = appContext,
+                imageUri = device.imageUrl,
+                apiService = apiService
+            )
+            val deviceToSave = device.copy(imageUrl = resolvedImageUrl)
+            deviceDao.insertDevice(deviceToSave.toEntity())
             try {
-                apiService?.createDevice(device.toDto())
+                if (existedLocally) {
+                    apiService?.updateDevice(deviceToSave.id, deviceToSave.toDto())
+                } else {
+                    apiService?.createDevice(deviceToSave.toDto())
+                }
             } catch (_: Exception) {
-                // Sincronización silenciosa en segundo plano si el servidor está apagado
+                // Sincronización silenciosa si el servidor no responde
             }
         }
     }
 
     override suspend fun deleteDeviceCascade(deviceId: String) {
         deviceDao.deleteDeviceCascade(deviceId)
+        repositoryScope.launch {
+            try {
+                apiService?.deleteDevice(deviceId)
+            } catch (_: Exception) {
+            }
+        }
     }
 
     override suspend fun refreshFromRemote() {
@@ -100,16 +120,15 @@ class DeviceRepositoryImpl(
             try {
                 val remoteDevices = apiService?.getDevices().orEmpty()
                 if (remoteDevices.isNotEmpty()) {
-                    val existingIds = deviceDao.getAllDeviceIds().toSet()
-                    val newRemoteEntities = remoteDevices
-                        .filter { it.id.isNotBlank() && it.id !in existingIds }
+                    val remoteEntities = remoteDevices
+                        .filter { it.id.isNotBlank() }
                         .map { it.toEntity() }
-                    if (newRemoteEntities.isNotEmpty()) {
-                        deviceDao.insertDevicesIgnore(newRemoteEntities)
+                    if (remoteEntities.isNotEmpty()) {
+                        deviceDao.insertDevices(remoteEntities)
                     }
                 }
             } catch (_: Exception) {
-                // Fallback offline resiliente: Room mantiene intactos los datos e imágenes locales
+                // Fallback offline resiliente: Room mantiene intactos los datos locales
             }
         }
     }

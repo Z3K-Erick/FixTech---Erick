@@ -83,17 +83,19 @@ fun PublicTechProfileScreen(
     val context = LocalContext.current
     val homeState by homeViewModel.uiState.collectAsStateWithLifecycle()
     val guideState by guideViewModel.uiState.collectAsStateWithLifecycle()
-    val profileState by profileViewModel.uiState.collectAsStateWithLifecycle()
+    val publicTechState by profileViewModel.publicTechProfile.collectAsStateWithLifecycle()
 
-    LaunchedEffect(techIdArg) {
-        if (!techIdArg.isNullOrBlank()) {
-            homeViewModel.selectPublicTech(techIdArg)
+    val techId = techIdArg?.takeIf { it.isNotBlank() } ?: homeState.selectedPublicTechId
+
+    LaunchedEffect(techId) {
+        if (techId.isNotBlank()) {
+            homeViewModel.selectPublicTech(techId)
+            profileViewModel.loadPublicTechProfile(techId)
         }
     }
 
-    val techId = techIdArg?.takeIf { it.isNotBlank() } ?: homeState.selectedPublicTechId
-    val techDevices = homeState.catalogDevices.filter { it.authorId == techId }
-    val techGuides = guideState.guides.filter { it.authorId == techId }
+    val techDevices = homeState.catalogDevices.filter { it.technicianId == techId }
+    val techGuides = guideState.guides.filter { it.technicianId == techId }
 
     // Consulta en Room de los certificados reales asociados a este technicianId
     val roomCertificates by remember(techId) {
@@ -106,15 +108,18 @@ fun PublicTechProfileScreen(
         homeState.techCertificatesByAdmin[techId] ?: emptyList()
     }
 
-    val techName = when (techId) {
-        "admin-current" -> profileState.techName.ifBlank { "Carlos M." }
-        "admin-other" -> "Ana R."
-        else -> techDevices.firstOrNull()?.authorName
-            ?: techGuides.firstOrNull()?.author
-            ?: "Técnico FixTech"
+    val loadedForTarget = publicTechState.technicianId == techId
+    val techName = (if (loadedForTarget) publicTechState.fullName else "").ifBlank {
+        techDevices.firstOrNull()?.technicianName?.takeIf { it.isNotBlank() }
+            ?: techGuides.firstOrNull()?.technicianName?.takeIf { it.isNotBlank() }
+            ?: when (techId) {
+                "admin-current" -> "Carlos M."
+                "admin-other" -> "Ana R."
+                else -> "Técnico FixTech"
+            }
     }
 
-    val techAvatarUri = if (techId == "admin-current") profileState.techAvatarUri else null
+    val techAvatarUri = if (loadedForTarget) publicTechState.avatarUri else null
 
     val techSpecialty = if (techId == "admin-other") {
         "Especialista en Diagnóstico de Laptops y GPU"
@@ -159,7 +164,7 @@ fun PublicTechProfileScreen(
                 .padding(horizontal = 20.dp, vertical = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            if (homeState.isLoading || guideState.isLoading) {
+            if (homeState.isLoading || guideState.isLoading || publicTechState.isLoading) {
                 CircularProgressIndicator(
                     color = PrimaryBlue,
                     modifier = Modifier.padding(bottom = 16.dp)

@@ -88,6 +88,8 @@ import com.fixtech.presentation.guide.GuideItem
 import com.fixtech.presentation.guide.GuideViewModel
 import com.fixtech.presentation.profile.ProfileViewModel
 import com.fixtech.presentation.profile.TechProfileContent
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 
 @Composable
 fun TechHomeScreen(
@@ -108,13 +110,17 @@ fun TechHomeScreen(
     val profileState by profileViewModel.uiState.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit) {
-        homeViewModel.refreshDevices()
-        guideViewModel.refreshGuides()
+        while (isActive) {
+            homeViewModel.refreshDevices()
+            guideViewModel.refreshGuides()
+            delay(8_000L)
+        }
     }
 
     // Únicamente los dispositivos registrados por el técnico actual
-    val techDevices = remember(homeState.catalogDevices) {
-        homeState.catalogDevices.filter { it.technicianId == Constants.DEFAULT_TECH_ID }
+    val activeTechId = profileState.techId.ifBlank { Constants.DEFAULT_TECH_ID }
+    val techDevices = remember(homeState.catalogDevices, activeTechId) {
+        homeState.catalogDevices.filter { it.technicianId == activeTechId }
     }
 
     var devicePendingDeletion by remember { mutableStateOf<Device?>(null) }

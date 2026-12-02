@@ -241,10 +241,8 @@ class AuthViewModel(
                 when (val result = authRepository.login(email, password, "TECH")) {
                     is Resource.Success -> {
                         val tech = result.data
-                        val techSessionId = if (tech.email.isNotBlank()) {
-                            "tech_${tech.email.lowercase()}"
-                        } else {
-                            Constants.DEFAULT_TECH_ID
+                        val techSessionId = tech.id.ifBlank {
+                            if (tech.email.isNotBlank()) "tech_${tech.email.lowercase()}" else Constants.DEFAULT_TECH_ID
                         }
                         sessionManager?.saveSession(
                             userId = techSessionId,
@@ -310,63 +308,89 @@ class AuthViewModel(
         }
     }
 
-    fun validateTechRegister(): Boolean {
+    fun validateTechRegister(onSuccess: () -> Unit = {}): Boolean {
         val current = _uiState.value
         val nameValid = current.techFullName.isNotBlank()
         val emailValid = current.techRegisterEmail.isNotBlank()
-        val codeValid = current.workshopCode.isNotBlank()
+        val codeValid = current.workshopCode.trim().length == 6
         val passwordValid = current.techRegisterPassword.isNotBlank()
         _uiState.update {
             it.copy(
                 isTechFullNameError = !nameValid,
                 isTechRegisterEmailError = !emailValid,
                 isWorkshopCodeError = !codeValid,
-                isTechRegisterPasswordError = !passwordValid
+                isTechRegisterPasswordError = !passwordValid,
+                errorMessage = if (!codeValid && current.workshopCode.isNotBlank()) {
+                    "Ingresa el código de verificación de 6 dígitos"
+                } else {
+                    null
+                }
             )
         }
         if (nameValid && emailValid && codeValid && passwordValid) {
-            val fullName = current.techFullName
-            val email = current.techRegisterEmail
-            val code = current.workshopCode
+            val fullName = current.techFullName.trim()
+            val email = current.techRegisterEmail.trim()
+            val code = current.workshopCode.trim()
             val password = current.techRegisterPassword
             viewModelScope.launch {
                 _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+                when (val verifyResult = authRepository.verifyVerificationCode(email, code)) {
+                    is Resource.Error -> {
+                        _uiState.update {
+                            it.copy(
+                                isLoading = false,
+                                isWorkshopCodeError = true,
+                                errorMessage = verifyResult.message
+                            )
+                        }
+                        return@launch
+                    }
+                    is Resource.Loading -> Unit
+                    is Resource.Success -> Unit
+                }
+
                 when (val result = authRepository.register(fullName, email, password, "TECH", code)) {
                     is Resource.Success -> {
                         val tech = result.data
-                        val techSessionId = if (tech.email.isNotBlank()) {
-                            "tech_${tech.email.lowercase()}"
-                        } else {
-                            Constants.DEFAULT_TECH_ID
+                        val techSessionId = tech.id.ifBlank {
+                            if (tech.email.isNotBlank()) "tech_${tech.email.lowercase()}" else Constants.DEFAULT_TECH_ID
                         }
                         sessionManager?.saveSession(
                             userId = techSessionId,
                             name = tech.fullName,
                             role = "TECH"
                         )
-                        _uiState.update { it.copy(isLoading = false, errorMessage = null, verificationInfoMessage = null) }
+                        _uiState.update {
+                            it.copy(
+                                techFullName = "",
+                                techRegisterEmail = "",
+                                workshopCode = "",
+                                techRegisterPassword = "",
+                                isTechFullNameError = false,
+                                isTechRegisterEmailError = false,
+                                isWorkshopCodeError = false,
+                                isTechRegisterPasswordError = false,
+                                verificationInfoMessage = null,
+                                pendingNotificationCode = null,
+                                isLoading = false,
+                                errorMessage = null
+                            )
+                        }
+                        onSuccess()
                     }
                     is Resource.Error -> {
-                        _uiState.update { it.copy(isLoading = false, errorMessage = result.message) }
+                        _uiState.update {
+                            it.copy(
+                                isLoading = false,
+                                isWorkshopCodeError = result.message.contains("código", ignoreCase = true),
+                                errorMessage = result.message
+                            )
+                        }
                     }
                     is Resource.Loading -> {
                         _uiState.update { it.copy(isLoading = true) }
                     }
                 }
-            }
-            _uiState.update {
-                it.copy(
-                    techFullName = "",
-                    techRegisterEmail = "",
-                    workshopCode = "",
-                    techRegisterPassword = "",
-                    isTechFullNameError = false,
-                    isTechRegisterEmailError = false,
-                    isWorkshopCodeError = false,
-                    isTechRegisterPasswordError = false,
-                    verificationInfoMessage = null,
-                    errorMessage = null
-                )
             }
         }
         return nameValid && emailValid && codeValid && passwordValid
@@ -374,12 +398,12 @@ class AuthViewModel(
 
     fun sendVerificationCode(email: String = _uiState.value.techRegisterEmail) {
         val trimmedEmail = email.trim()
-        if (trimmedEmail.isBlank()) {
+        if (trimmedEmail.isBlank() || !trimmedEmail.contains("@")) {
             _uiState.update {
                 it.copy(
                     isTechRegisterEmailError = true,
                     verificationInfoMessage = null,
-                    errorMessage = "Ingresa tu correo electrónico para enviar el código"
+                    errorMessage = "Ingresa un correo electrónico válido para enviar el código"
                 )
             }
             return
@@ -391,19 +415,22 @@ class AuthViewModel(
                     isSendingCode = true,
                     isTechRegisterEmailError = false,
                     verificationInfoMessage = null,
+                    pendingNotificationCode = null,
                     errorMessage = null
                 )
             }
             when (val result = authRepository.sendVerificationCode(trimmedEmail)) {
                 is Resource.Success -> {
                     val response = result.data
-                    val demoCode = response.demoCode?.takeIf { it.isNotBlank() } ?: "123456"
+                    val fallbackCode = response.fallbackCode?.takeIf { it.isNotBlank() }
                     _uiState.update { state ->
                         state.copy(
                             isSendingCode = false,
-                            workshopCode = state.workshopCode.ifBlank { demoCode },
                             isWorkshopCodeError = false,
-                            verificationInfoMessage = "${response.message} (Código demo: $demoCode)",
+                            verificationInfoMessage = response.message.ifBlank {
+                                "Código de verificación enviado a $trimmedEmail"
+                            },
+                            pendingNotificationCode = fallbackCode,
                             errorMessage = null
                         )
                     }
@@ -413,6 +440,7 @@ class AuthViewModel(
                         it.copy(
                             isSendingCode = false,
                             verificationInfoMessage = null,
+                            pendingNotificationCode = null,
                             errorMessage = result.message
                         )
                     }
@@ -422,6 +450,10 @@ class AuthViewModel(
                 }
             }
         }
+    }
+
+    fun consumePendingNotificationCode() {
+        _uiState.update { it.copy(pendingNotificationCode = null) }
     }
 
     fun sendWorkshopVerificationCode() {

@@ -1,5 +1,7 @@
 package com.fixtech.navigation
 
+import android.net.Uri
+
 sealed class Routes(val route: String) {
     data object Splash : Routes("splash")
     data object Login : Routes("login")
@@ -18,7 +20,7 @@ sealed class Routes(val route: String) {
 
     data object PublicTechProfile : Routes("public_tech_profile/{techId}") {
         const val ARG_TECH_ID = "techId"
-        fun createRoute(techId: String): String = "public_tech_profile/$techId"
+        fun createRoute(techId: String): String = "public_tech_profile/${Uri.encode(techId)}"
     }
 
     data object Profile : Routes("profile")

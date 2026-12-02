@@ -23,6 +23,7 @@ interface AuthRepository {
         verificationCode: String = ""
     ): Result<User>
     suspend fun sendVerificationCode(email: String): Result<ApiMessageResponseDto>
+    suspend fun verifyVerificationCode(email: String, code: String): Result<ApiMessageResponseDto>
     suspend fun loginUser(email: String, password: String): User
     suspend fun registerUser(fullName: String, email: String, password: String): User
     suspend fun loginTech(email: String, password: String): User

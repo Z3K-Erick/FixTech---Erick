@@ -1,15 +1,30 @@
 package com.fixtech.backend
 
+import com.fasterxml.jackson.databind.ObjectMapper
+import java.net.URI
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
+import java.security.SecureRandom
+import java.time.Duration
+import java.util.Base64
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import org.springframework.http.HttpStatus
+import org.springframework.http.MediaType
 import org.springframework.http.ResponseEntity
 import org.springframework.web.bind.annotation.CrossOrigin
+import org.springframework.web.bind.annotation.DeleteMapping
 import org.springframework.web.bind.annotation.GetMapping
+import org.springframework.web.bind.annotation.PathVariable
 import org.springframework.web.bind.annotation.PostMapping
+import org.springframework.web.bind.annotation.PutMapping
 import org.springframework.web.bind.annotation.RequestBody
 import org.springframework.web.bind.annotation.RequestMapping
+import org.springframework.web.bind.annotation.RequestParam
 import org.springframework.web.bind.annotation.RestController
+import org.springframework.web.multipart.MultipartFile
 
 data class UserDto(
     val id: String = "",
@@ -29,6 +44,11 @@ data class SendCodeRequestDto(
     val email: String = ""
 )
 
+data class VerifyCodeRequestDto(
+    val email: String = "",
+    val code: String = ""
+)
+
 data class RegisterRequestDto(
     val name: String = "",
     val email: String = "",
@@ -46,7 +66,16 @@ data class AuthResponseDto(
 data class ApiMessageResponseDto(
     val success: Boolean,
     val message: String,
-    val demoCode: String = "123456"
+    val fallbackCode: String? = null
+)
+
+data class ImageUploadRequestDto(
+    val base64: String = "",
+    val fileName: String = ""
+)
+
+data class ImageUploadResponseDto(
+    val url: String
 )
 
 data class DeviceDto(
@@ -96,15 +125,32 @@ private data class StoredAccount(
     val password: String
 )
 
+private data class VerificationCodeEntry(
+    val code: String,
+    val expiresAtMillis: Long
+)
+
 @RestController
 @RequestMapping("/api")
 @CrossOrigin(origins = ["*"])
-class FixTechRestController {
+class FixTechRestController(
+    private val objectMapper: ObjectMapper
+) {
 
     private val usersByKey = ConcurrentHashMap<String, StoredAccount>()
-    private val verificationCodesByEmail = ConcurrentHashMap<String, String>()
+    private val usersById = ConcurrentHashMap<String, UserDto>()
+    private val verificationCodesByEmail = ConcurrentHashMap<String, VerificationCodeEntry>()
     private val devices = CopyOnWriteArrayList<DeviceDto>()
     private val guides = CopyOnWriteArrayList<GuideDto>()
+    private val imagesById = ConcurrentHashMap<String, ByteArray>()
+    private val secureRandom = SecureRandom()
+    private val httpClient: HttpClient = HttpClient.newBuilder()
+        .connectTimeout(Duration.ofSeconds(10))
+        .build()
+
+    companion object {
+        private const val CODE_EXPIRATION_MILLIS = 10 * 60 * 1000L // 10 minutos
+    }
 
     init {
         seedUsers()
@@ -114,6 +160,24 @@ class FixTechRestController {
 
     private fun accountKey(email: String, role: String): String {
         return "${role.trim().uppercase()}:${email.trim().lowercase()}"
+    }
+
+    private fun storeAccount(account: StoredAccount) {
+        usersByKey[accountKey(account.user.email, account.user.role)] = account
+        usersById[account.user.id] = account.user
+    }
+
+    private fun resolveUserId(email: String, role: String): String {
+        val normalizedEmail = email.trim().lowercase()
+        return if (role.equals("TECH", ignoreCase = true)) {
+            when (normalizedEmail) {
+                "carlos@fixtech.com" -> "admin-current"
+                "ana@fixtech.com" -> "admin-other"
+                else -> "tech_$normalizedEmail"
+            }
+        } else {
+            "user_$normalizedEmail"
+        }
     }
 
     private fun seedUsers() {
@@ -149,9 +213,7 @@ class FixTechRestController {
                 password = "123456"
             )
         )
-        seedAccounts.forEach { account ->
-            usersByKey[accountKey(account.user.email, account.user.role)] = account
-        }
+        seedAccounts.forEach { storeAccount(it) }
     }
 
     private fun seedDevices() {
@@ -396,6 +458,10 @@ class FixTechRestController {
         )
     }
 
+    // =========================================================================
+    // Autenticación y códigos de verificación (6 dígitos en servidor + Resend)
+    // =========================================================================
+
     @PostMapping("/auth/login")
     fun login(@RequestBody request: LoginRequestDto): ResponseEntity<AuthResponseDto> {
         val email = request.email.trim().lowercase()
@@ -414,10 +480,12 @@ class FixTechRestController {
 
         val key = accountKey(email, normalizedRole)
         val existingAccount = usersByKey[key]
-            ?: usersByKey.values.find { it.user.email.equals(email, ignoreCase = true) && it.user.role.equals(normalizedRole, ignoreCase = true) }
+            ?: usersByKey.values.find {
+                it.user.email.equals(email, ignoreCase = true) &&
+                    it.user.role.equals(normalizedRole, ignoreCase = true)
+            }
 
         if (existingAccount != null) {
-            // Acepta "123456", contraseña registrada o cualquier contraseña válida en modo demo
             val passwordAccepted = password == existingAccount.password || password == "123456" || password.isNotBlank()
             return if (passwordAccepted) {
                 ResponseEntity.ok(
@@ -438,18 +506,17 @@ class FixTechRestController {
             }
         }
 
-        // En modo demo, autentica y registra en memoria si ingresa un correo válido
         val inferredName = email.substringBefore("@").replaceFirstChar { it.uppercase() }.ifBlank {
-            if (normalizedRole == "TECH") "Carlos M." else "Usuario Demo"
+            if (normalizedRole == "TECH") "Técnico FixTech" else "Usuario Demo"
         }
         val demoUser = UserDto(
-            id = if (normalizedRole == "TECH") "admin-current" else "user_$email",
+            id = resolveUserId(email, normalizedRole),
             fullName = inferredName,
             email = email,
             role = normalizedRole,
             workshopCode = if (normalizedRole == "TECH") "123456" else ""
         )
-        usersByKey[key] = StoredAccount(user = demoUser, password = password)
+        storeAccount(StoredAccount(user = demoUser, password = password))
 
         return ResponseEntity.ok(
             AuthResponseDto(
@@ -460,27 +527,126 @@ class FixTechRestController {
         )
     }
 
-    @PostMapping("/auth/send-code")
-    fun sendVerificationCode(@RequestBody request: SendCodeRequestDto): ResponseEntity<ApiMessageResponseDto> {
+    @PostMapping("/auth/request-code")
+    fun requestVerificationCode(@RequestBody request: SendCodeRequestDto): ResponseEntity<ApiMessageResponseDto> {
         val email = request.email.trim()
-        if (email.isBlank()) {
+        if (email.isBlank() || !email.contains("@")) {
             return ResponseEntity.badRequest().body(
                 ApiMessageResponseDto(
                     success = false,
                     message = "Ingresa un correo electrónico válido",
-                    demoCode = ""
+                    fallbackCode = null
                 )
             )
         }
-        val demoCode = "123456"
-        verificationCodesByEmail[email.lowercase()] = demoCode
+
+        val generatedCode = (100000 + secureRandom.nextInt(900000)).toString()
+        val expiresAt = System.currentTimeMillis() + CODE_EXPIRATION_MILLIS
+        verificationCodesByEmail[email.lowercase()] = VerificationCodeEntry(
+            code = generatedCode,
+            expiresAtMillis = expiresAt
+        )
+
+        val resendApiKey = System.getenv("RESEND_API_KEY")?.trim().orEmpty()
+        if (resendApiKey.isNotEmpty()) {
+            val emailSent = sendCodeViaResend(
+                apiKey = resendApiKey,
+                toEmail = email,
+                code = generatedCode
+            )
+            if (emailSent) {
+                return ResponseEntity.ok(
+                    ApiMessageResponseDto(
+                        success = true,
+                        message = "Código de verificación enviado a $email",
+                        fallbackCode = null
+                    )
+                )
+            }
+        }
+
+        // Fallback cuando RESEND_API_KEY no está configurada (o falla el envío SMTP/HTTP)
         return ResponseEntity.ok(
             ApiMessageResponseDto(
                 success = true,
-                message = "Código de confirmación enviado a $email",
-                demoCode = demoCode
+                message = "Código de verificación enviado. Revisa tu notificación.",
+                fallbackCode = generatedCode
             )
         )
+    }
+
+    @PostMapping("/auth/send-code")
+    fun sendVerificationCodeLegacy(@RequestBody request: SendCodeRequestDto): ResponseEntity<ApiMessageResponseDto> {
+        return requestVerificationCode(request)
+    }
+
+    @PostMapping("/auth/verify-code")
+    fun verifyVerificationCode(@RequestBody request: VerifyCodeRequestDto): ResponseEntity<ApiMessageResponseDto> {
+        val email = request.email.trim().lowercase()
+        val code = request.code.trim()
+
+        if (email.isBlank() || code.isBlank()) {
+            return ResponseEntity.badRequest().body(
+                ApiMessageResponseDto(
+                    success = false,
+                    message = "Ingresa el correo y el código de verificación de 6 dígitos"
+                )
+            )
+        }
+
+        val valid = isVerificationCodeValid(email, code)
+        return if (valid) {
+            ResponseEntity.ok(
+                ApiMessageResponseDto(
+                    success = true,
+                    message = "Código verificado correctamente"
+                )
+            )
+        } else {
+            ResponseEntity.badRequest().body(
+                ApiMessageResponseDto(
+                    success = false,
+                    message = "Código de verificación inválido o expirado"
+                )
+            )
+        }
+    }
+
+    private fun isVerificationCodeValid(emailLowercase: String, code: String): Boolean {
+        val entry = verificationCodesByEmail[emailLowercase] ?: return false
+        if (System.currentTimeMillis() > entry.expiresAtMillis) {
+            verificationCodesByEmail.remove(emailLowercase)
+            return false
+        }
+        return entry.code == code.trim()
+    }
+
+    private fun sendCodeViaResend(apiKey: String, toEmail: String, code: String): Boolean {
+        return try {
+            val fromEmail = System.getenv("RESEND_FROM_EMAIL")?.trim().takeUnless { it.isNullOrBlank() }
+                ?: "FixTech <onboarding@resend.dev>"
+            val payload = mapOf(
+                "from" to fromEmail,
+                "to" to listOf(toEmail),
+                "subject" to "Código de verificación FixTech",
+                "html" to "<p>Tu código de verificación de técnico en <strong>FixTech</strong> es:</p>" +
+                    "<h2 style=\"letter-spacing:4px;\">$code</h2>" +
+                    "<p>Este código expira en 10 minutos.</p>"
+            )
+            val bodyJson = objectMapper.writeValueAsString(payload)
+            val httpRequest = HttpRequest.newBuilder()
+                .uri(URI.create("https://api.resend.com/emails"))
+                .timeout(Duration.ofSeconds(10))
+                .header("Authorization", "Bearer $apiKey")
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(bodyJson))
+                .build()
+
+            val response = httpClient.send(httpRequest, HttpResponse.BodyHandlers.ofString())
+            response.statusCode() in 200..299
+        } catch (_: Exception) {
+            false
+        }
     }
 
     @PostMapping("/auth/register")
@@ -501,32 +667,38 @@ class FixTechRestController {
             )
         }
 
-        if (normalizedRole == "TECH" && verificationCode.isBlank()) {
-            return ResponseEntity.badRequest().body(
-                AuthResponseDto(
-                    success = false,
-                    message = "Ingresa el código de verificación de taller",
-                    user = null
+        if (normalizedRole == "TECH") {
+            if (verificationCode.isBlank()) {
+                return ResponseEntity.badRequest().body(
+                    AuthResponseDto(
+                        success = false,
+                        message = "Ingresa el código de verificación de 6 dígitos",
+                        user = null
+                    )
                 )
-            )
+            }
+            if (!isVerificationCodeValid(email, verificationCode)) {
+                return ResponseEntity.badRequest().body(
+                    AuthResponseDto(
+                        success = false,
+                        message = "Código de verificación inválido o expirado",
+                        user = null
+                    )
+                )
+            }
+            verificationCodesByEmail.remove(email)
         }
 
-        val resolvedId = if (normalizedRole == "TECH") {
-            "admin-current"
-        } else {
-            "user_$email"
-        }
-
+        val resolvedId = resolveUserId(email, normalizedRole)
         val nuevoUserDto = UserDto(
             id = resolvedId,
             fullName = name,
             email = email,
             role = normalizedRole,
-            workshopCode = if (normalizedRole == "TECH") verificationCode.ifBlank { "123456" } else ""
+            workshopCode = if (normalizedRole == "TECH") verificationCode else ""
         )
 
-        val key = accountKey(email, normalizedRole)
-        usersByKey[key] = StoredAccount(user = nuevoUserDto, password = password)
+        storeAccount(StoredAccount(user = nuevoUserDto, password = password))
 
         return ResponseEntity.ok(
             AuthResponseDto(
@@ -537,6 +709,73 @@ class FixTechRestController {
         )
     }
 
+    // =========================================================================
+    // Usuarios / Perfiles de Técnicos
+    // =========================================================================
+
+    @GetMapping("/users")
+    fun getUsers(): List<UserDto> {
+        return usersById.values.toList()
+    }
+
+    @GetMapping("/users/{id}")
+    fun getUserById(@PathVariable id: String): ResponseEntity<UserDto> {
+        val user = usersById[id]
+            ?: usersById.values.find { it.id.equals(id, ignoreCase = true) }
+        return if (user != null) {
+            ResponseEntity.ok(user)
+        } else {
+            ResponseEntity.notFound().build()
+        }
+    }
+
+    // =========================================================================
+    // Imágenes compartidas entre dispositivos
+    // =========================================================================
+
+    @PostMapping("/images", consumes = [MediaType.APPLICATION_JSON_VALUE])
+    fun uploadImageBase64(@RequestBody request: ImageUploadRequestDto): ResponseEntity<ImageUploadResponseDto> {
+        val raw = request.base64.trim()
+        if (raw.isBlank()) {
+            return ResponseEntity.badRequest().build()
+        }
+        val cleaned = if (raw.contains(",")) raw.substringAfter(",") else raw
+        val bytes = try {
+            Base64.getDecoder().decode(cleaned)
+        } catch (_: IllegalArgumentException) {
+            return ResponseEntity.badRequest().build()
+        }
+        if (bytes.isEmpty()) {
+            return ResponseEntity.badRequest().build()
+        }
+        val imageId = UUID.randomUUID().toString()
+        imagesById[imageId] = bytes
+        return ResponseEntity.ok(ImageUploadResponseDto(url = "/api/images/$imageId"))
+    }
+
+    @PostMapping("/images", consumes = [MediaType.MULTIPART_FORM_DATA_VALUE])
+    fun uploadImageMultipart(@RequestParam("file") file: MultipartFile): ResponseEntity<ImageUploadResponseDto> {
+        val bytes = file.bytes
+        if (bytes.isEmpty()) {
+            return ResponseEntity.badRequest().build()
+        }
+        val imageId = UUID.randomUUID().toString()
+        imagesById[imageId] = bytes
+        return ResponseEntity.ok(ImageUploadResponseDto(url = "/api/images/$imageId"))
+    }
+
+    @GetMapping("/images/{id}")
+    fun getImage(@PathVariable id: String): ResponseEntity<ByteArray> {
+        val bytes = imagesById[id] ?: return ResponseEntity.notFound().build()
+        return ResponseEntity.ok()
+            .contentType(MediaType.IMAGE_JPEG)
+            .body(bytes)
+    }
+
+    // =========================================================================
+    // Dispositivos (GET / POST / PUT / DELETE)
+    // =========================================================================
+
     @GetMapping("/devices")
     fun getDevices(): List<DeviceDto> {
         return devices.toList()
@@ -545,11 +784,40 @@ class FixTechRestController {
     @PostMapping("/devices")
     fun createDevice(@RequestBody device: DeviceDto): DeviceDto {
         val resolvedId = device.id.ifBlank { "dev_${System.currentTimeMillis()}" }
-        val newDevice = device.copy(id = resolvedId)
-        devices.removeIf { it.id == resolvedId }
-        devices.add(newDevice)
-        return newDevice
+        val savedDevice = device.copy(id = resolvedId)
+        upsertDeviceInList(savedDevice)
+        return savedDevice
     }
+
+    @PutMapping("/devices/{id}")
+    fun updateDevice(@PathVariable id: String, @RequestBody device: DeviceDto): DeviceDto {
+        val resolvedId = id.ifBlank { device.id.ifBlank { "dev_${System.currentTimeMillis()}" } }
+        val updatedDevice = device.copy(id = resolvedId)
+        upsertDeviceInList(updatedDevice)
+        return updatedDevice
+    }
+
+    @DeleteMapping("/devices/{id}")
+    fun deleteDevice(@PathVariable id: String): ResponseEntity<Void> {
+        devices.removeIf { it.id == id }
+        guides.removeIf { it.deviceId == id }
+        return ResponseEntity.noContent().build()
+    }
+
+    private fun upsertDeviceInList(device: DeviceDto) {
+        synchronized(devices) {
+            val existingIndex = devices.indexOfFirst { it.id == device.id }
+            if (existingIndex >= 0) {
+                devices[existingIndex] = device
+            } else {
+                devices.add(device)
+            }
+        }
+    }
+
+    // =========================================================================
+    // Guías (GET / POST / PUT / DELETE)
+    // =========================================================================
 
     @GetMapping("/guides")
     fun getGuides(): List<GuideDto> {
@@ -559,12 +827,40 @@ class FixTechRestController {
     @PostMapping("/guides")
     fun createGuide(@RequestBody guide: GuideDto): GuideDto {
         val resolvedId = guide.id.ifBlank { "guide_${System.currentTimeMillis()}" }
+        val savedGuide = normalizeGuide(guide, resolvedId)
+        upsertGuideInList(savedGuide)
+        return savedGuide
+    }
+
+    @PutMapping("/guides/{id}")
+    fun updateGuide(@PathVariable id: String, @RequestBody guide: GuideDto): GuideDto {
+        val resolvedId = id.ifBlank { guide.id.ifBlank { "guide_${System.currentTimeMillis()}" } }
+        val updatedGuide = normalizeGuide(guide, resolvedId)
+        upsertGuideInList(updatedGuide)
+        return updatedGuide
+    }
+
+    @DeleteMapping("/guides/{id}")
+    fun deleteGuide(@PathVariable id: String): ResponseEntity<Void> {
+        guides.removeIf { it.id == id }
+        return ResponseEntity.noContent().build()
+    }
+
+    private fun normalizeGuide(guide: GuideDto, resolvedId: String): GuideDto {
         val normalizedSteps = guide.steps.mapIndexed { index, step ->
             if (step.stepNumber <= 0) step.copy(stepNumber = index + 1) else step
         }
-        val newGuide = guide.copy(id = resolvedId, steps = normalizedSteps)
-        guides.removeIf { it.id == resolvedId }
-        guides.add(newGuide)
-        return newGuide
+        return guide.copy(id = resolvedId, steps = normalizedSteps)
+    }
+
+    private fun upsertGuideInList(guide: GuideDto) {
+        synchronized(guides) {
+            val existingIndex = guides.indexOfFirst { it.id == guide.id }
+            if (existingIndex >= 0) {
+                guides[existingIndex] = guide
+            } else {
+                guides.add(guide)
+            }
+        }
     }
 }

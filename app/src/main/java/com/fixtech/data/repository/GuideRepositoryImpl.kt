@@ -1,5 +1,6 @@
 package com.fixtech.data.repository
 
+import android.content.Context
 import com.fixtech.core.common.Constants
 import com.fixtech.data.local.dao.GuideDao
 import com.fixtech.data.local.entity.GuideEntity
@@ -11,6 +12,7 @@ import com.fixtech.data.remote.api.FixTechApiService
 import com.fixtech.data.remote.dto.toDto
 import com.fixtech.domain.model.Guide
 import com.fixtech.domain.repository.GuideRepository
+import com.fixtech.integration.MediaPickerHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -21,7 +23,8 @@ import kotlinx.coroutines.withContext
 
 class GuideRepositoryImpl(
     private val guideDao: GuideDao,
-    private val apiService: FixTechApiService? = null
+    private val apiService: FixTechApiService? = null,
+    private val appContext: Context? = null
 ) : GuideRepository {
 
     private val repositoryScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -84,21 +87,52 @@ class GuideRepositoryImpl(
     }
 
     override suspend fun insertGuideWithSteps(guide: Guide) {
-        val stepEntities = guide.steps.mapIndexed { idx, step ->
-            step.copy(stepNumber = idx + 1).toEntity(guide.id)
-        }
-        guideDao.upsertGuideWithSteps(guide.toEntity(), stepEntities)
-        repositoryScope.launch {
+        withContext(Dispatchers.IO) {
+            val existedLocally = guideDao.getAllGuideIds().contains(guide.id)
+            val resolvedCoverUrl = MediaPickerHelper.uploadImageIfNeeded(
+                context = appContext,
+                imageUri = guide.imageUrl,
+                apiService = apiService
+            )
+            val resolvedSteps = guide.steps.mapIndexed { idx, step ->
+                val rawStepImg = step.imageUri?.takeIf { it.isNotBlank() } ?: step.imageUrl
+                val uploadedStepImg = MediaPickerHelper.uploadImageIfNeeded(
+                    context = appContext,
+                    imageUri = rawStepImg,
+                    apiService = apiService
+                )
+                step.copy(
+                    stepNumber = idx + 1,
+                    imageUrl = uploadedStepImg,
+                    imageUri = uploadedStepImg.ifBlank { null }
+                )
+            }
+            val guideToSave = guide.copy(
+                imageUrl = resolvedCoverUrl,
+                steps = resolvedSteps
+            )
+            val stepEntities = resolvedSteps.map { it.toEntity(guideToSave.id) }
+            guideDao.upsertGuideWithSteps(guideToSave.toEntity(), stepEntities)
             try {
-                apiService?.createGuide(guide.toDto())
+                if (existedLocally) {
+                    apiService?.updateGuide(guideToSave.id, guideToSave.toDto())
+                } else {
+                    apiService?.createGuide(guideToSave.toDto())
+                }
             } catch (_: Exception) {
-                // Sincronización silenciosa en segundo plano si el servidor está apagado
+                // Sincronización silenciosa si el servidor no responde
             }
         }
     }
 
     override suspend fun deleteGuideCascade(guideId: String) {
         guideDao.deleteGuideCascade(guideId)
+        repositoryScope.launch {
+            try {
+                apiService?.deleteGuide(guideId)
+            } catch (_: Exception) {
+            }
+        }
     }
 
     override suspend fun refreshFromRemote() {
@@ -106,19 +140,17 @@ class GuideRepositoryImpl(
             try {
                 val remoteGuides = apiService?.getGuides().orEmpty()
                 if (remoteGuides.isNotEmpty()) {
-                    val existingIds = guideDao.getAllGuideIds().toSet()
-                    val newRemoteGuides = remoteGuides.filter { it.id.isNotBlank() && it.id !in existingIds }
-                    if (newRemoteGuides.isNotEmpty()) {
-                        val guideEntities = newRemoteGuides.map { it.toEntity() }
-                        val stepEntities = newRemoteGuides.flatMap { it.toStepEntities() }
-                        guideDao.insertGuidesIgnore(guideEntities)
-                        if (stepEntities.isNotEmpty()) {
-                            guideDao.insertStepsIgnore(stepEntities)
+                    remoteGuides
+                        .filter { it.id.isNotBlank() }
+                        .forEach { remoteGuide ->
+                            guideDao.upsertGuideWithSteps(
+                                guide = remoteGuide.toEntity(),
+                                steps = remoteGuide.toStepEntities()
+                            )
                         }
-                    }
                 }
             } catch (_: Exception) {
-                // Fallback offline resiliente: Room mantiene intactas las guías, imágenes y pasos locales
+                // Fallback offline resiliente: Room mantiene intactas las guías y pasos locales
             }
         }
     }

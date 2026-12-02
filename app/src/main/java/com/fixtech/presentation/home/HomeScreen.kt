@@ -64,6 +64,8 @@ import com.fixtech.presentation.guide.GuideItem
 import com.fixtech.presentation.guide.GuideViewModel
 import com.fixtech.presentation.profile.ProfileViewModel
 import com.fixtech.presentation.profile.UserProfileContent
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 
 @Composable
 fun HomeScreen(
@@ -82,8 +84,11 @@ fun HomeScreen(
     val profileState by profileViewModel.uiState.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit) {
-        homeViewModel.refreshDevices()
-        guideViewModel.refreshGuides()
+        while (isActive) {
+            homeViewModel.refreshDevices()
+            guideViewModel.refreshGuides()
+            delay(8_000L)
+        }
     }
 
     // "Mis Equipos" proviene de la consulta Room ordenada por savedAt DESC

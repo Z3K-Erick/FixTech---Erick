@@ -267,8 +267,9 @@ class GuideViewModel(
     // =========================================================================
 
     fun startNewGuide(preselectedDevice: Device? = null, availableTechDevices: List<Device> = emptyList()) {
+        val activeTechId = authRepository.currentTech.value.id.ifBlank { Constants.DEFAULT_TECH_ID }
         val targetDevice = preselectedDevice
-            ?: availableTechDevices.firstOrNull { it.technicianId == Constants.DEFAULT_TECH_ID }
+            ?: availableTechDevices.firstOrNull { it.technicianId == activeTechId }
             ?: availableTechDevices.firstOrNull()
         val categoryLabel = if (targetDevice?.type?.contains("PC", ignoreCase = true) == true) "PC" else "Laptop"
         val modelSpecLabel = targetDevice?.let { "${it.name} ${it.model}" } ?: ""
@@ -649,7 +650,8 @@ class GuideViewModel(
     ): Boolean {
         val current = _uiState.value
         val title = current.formGuideTitle.trim()
-        val techDevices = availableDevices.filter { it.technicianId == Constants.DEFAULT_TECH_ID }
+        val activeTechId = authRepository.currentTech.value.id.ifBlank { Constants.DEFAULT_TECH_ID }
+        val techDevices = availableDevices.filter { it.technicianId == activeTechId }
             .ifEmpty { availableDevices }
 
         val titleValid = title.isNotEmpty()
@@ -746,7 +748,7 @@ class GuideViewModel(
             category = category,
             difficulty = difficultyNormalized,
             estimatedTime = current.formEstimatedTime.trim().ifEmpty { "${(steps.size * 10).coerceAtLeast(15)} min" },
-            technicianId = Constants.DEFAULT_TECH_ID,
+            technicianId = activeTechId,
             technicianName = techName,
             modelSpec = resolvedModelSpec,
             precautions = "Procedimiento técnico paso a paso para $title.",

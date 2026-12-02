@@ -62,6 +62,8 @@ import com.fixtech.core.ui.theme.TextSecondary
 import com.fixtech.core.ui.theme.WarningAmber
 import com.fixtech.di.FixTechViewModelFactory
 import com.fixtech.presentation.home.HomeViewModel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -81,7 +83,11 @@ fun DeviceGuidesScreen(
     LaunchedEffect(resolvedDeviceId) {
         homeViewModel.selectDevice(resolvedDeviceId)
         guideViewModel.setActiveDevice(resolvedDeviceId)
-        guideViewModel.refreshGuides()
+        while (isActive) {
+            homeViewModel.refreshDevices()
+            guideViewModel.refreshGuides()
+            delay(8_000L)
+        }
     }
 
     val selectedDevice = homeState.catalogDevices.find { it.id == resolvedDeviceId }
