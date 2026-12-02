@@ -33,7 +33,7 @@ class AppContainer(context: Context) {
          * - En Celular Físico (misma red Wi-Fi): cámbiala por la IP local de tu PC,
          *   por ejemplo: "http://192.168.1.X:8080/" (puedes ver tu IP con `ipconfig`).
          */
-        const val BASE_URL = "http://10.0.2.2:8080/"
+        const val BASE_URL = "https://fixtech-erick.onrender.com/"
     }
 
     private val appContext = context.applicationContext
