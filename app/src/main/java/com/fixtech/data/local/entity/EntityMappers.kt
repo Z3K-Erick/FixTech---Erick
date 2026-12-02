@@ -162,6 +162,7 @@ fun CertificateEntity.toDomain(): Certificate = Certificate(
     institution = institution,
     fileName = fileName,
     localFilePath = localFilePath,
+    fileUrl = fileUrl,
     mimeType = mimeType
 )
 
@@ -172,5 +173,6 @@ fun Certificate.toEntity(): CertificateEntity = CertificateEntity(
     institution = institution,
     fileName = fileName,
     localFilePath = localFilePath,
+    fileUrl = fileUrl,
     mimeType = mimeType
 )

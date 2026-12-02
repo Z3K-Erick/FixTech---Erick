@@ -8,6 +8,7 @@ data class PublicTechProfileState(
     val fullName: String = "",
     val email: String = "",
     val avatarUri: String? = null,
+    val certificates: List<Certificate> = emptyList(),
     val isLoading: Boolean = false
 )
 

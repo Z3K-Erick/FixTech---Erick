@@ -131,11 +131,18 @@ class ProfileViewModel(
                 }
         }
 
-        // 7. Lista y contador real de "Certificados" del técnico desde Room
+        // 7. Lista y contador real de "Certificados" del técnico desde Room (con sincronización desde Render)
         viewModelScope.launch {
             authRepository.currentTech
                 .flatMapLatest { tech ->
-                    authRepository.observeCertificatesForTech(tech.id.ifBlank { Constants.DEFAULT_TECH_ID })
+                    val resolvedId = tech.id.ifBlank { Constants.DEFAULT_TECH_ID }
+                    viewModelScope.launch {
+                        try {
+                            authRepository.refreshCertificatesForTech(resolvedId)
+                        } catch (_: Exception) {
+                        }
+                    }
+                    authRepository.observeCertificatesForTech(resolvedId)
                 }
                 .catch { e ->
                     _uiState.update { it.copy(errorMessage = e.message) }
@@ -153,7 +160,8 @@ class ProfileViewModel(
     }
 
     /**
-     * Carga el perfil público de un técnico específico por su technicianId desde backend/Room.
+     * Carga el perfil público de un técnico específico por su technicianId desde backend/Room,
+     * incluyendo sus certificados compartidos desde GET /api/users/{technicianId}/certificates.
      * Nunca lee datos del usuario en sesión (SessionManager).
      */
     fun loadPublicTechProfile(technicianId: String) {
@@ -164,16 +172,19 @@ class ProfileViewModel(
             fullName = "",
             email = "",
             avatarUri = null,
+            certificates = emptyList(),
             isLoading = true
         )
         viewModelScope.launch {
             try {
                 val remoteOrLocalUser = authRepository.getUserById(targetId)
+                val remoteOrLocalCertificates = authRepository.refreshCertificatesForTech(targetId)
                 _publicTechProfile.value = PublicTechProfileState(
                     technicianId = targetId,
                     fullName = remoteOrLocalUser?.fullName.orEmpty(),
                     email = remoteOrLocalUser?.email.orEmpty(),
                     avatarUri = remoteOrLocalUser?.avatarUri,
+                    certificates = remoteOrLocalCertificates,
                     isLoading = false
                 )
             } catch (_: Exception) {

@@ -43,5 +43,6 @@ interface AuthRepository {
         mimeType: String = "application/pdf"
     )
     suspend fun deleteCertificate(certificateId: String)
+    suspend fun refreshCertificatesForTech(technicianId: String): List<Certificate> = emptyList()
     suspend fun logoutUser()
 }

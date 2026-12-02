@@ -32,6 +32,9 @@ interface UserDao {
     @Query("SELECT * FROM certificates WHERE technicianId = :technicianId")
     fun observeCertificatesForTech(technicianId: String): Flow<List<CertificateEntity>>
 
+    @Query("SELECT * FROM certificates WHERE technicianId = :technicianId")
+    suspend fun getCertificatesForTech(technicianId: String): List<CertificateEntity>
+
     @Query("SELECT COUNT(*) FROM certificates WHERE technicianId = :technicianId")
     fun observeCertificatesCountForTech(technicianId: String): Flow<Int>
 

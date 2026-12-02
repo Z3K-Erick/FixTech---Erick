@@ -30,10 +30,6 @@ class GuideViewModel(
     private val sessionManager: SessionManager? = null
 ) : ViewModel() {
 
-    companion object {
-        private val PRELOADED_DEVICE_IDS = setOf("dev_1", "dev_2", "dev_3", "dev_4")
-    }
-
     private val _activeDeviceId = MutableStateFlow("dev_1")
     private val _uiState = MutableStateFlow(GuideUiState())
     val uiState: StateFlow<GuideUiState> = _uiState.asStateFlow()
@@ -150,7 +146,7 @@ class GuideViewModel(
                         val nextSelectedId = when {
                             isEditing -> current.formSelectedDeviceId
                             resolvedSelectedDevice != null -> resolvedSelectedDevice.id
-                            else -> current.formSelectedDeviceId
+                            else -> ""
                         }
                         val nextCategory = if (!isEditing && resolvedSelectedDevice != null && currentSelected == null) {
                             if (resolvedSelectedDevice.type.contains("PC", ignoreCase = true)) "PC" else "Laptop"
@@ -176,11 +172,9 @@ class GuideViewModel(
     }
 
     private fun filterDevicesForTechnician(allDevices: List<Device>, activeTechId: String): List<Device> {
-        val ownDevices = allDevices.filter { it.technicianId.equals(activeTechId, ignoreCase = true) }
-        val preloadedDevices = allDevices.filter {
-            it.id in PRELOADED_DEVICE_IDS || it.technicianId == Constants.DEFAULT_TECH_ID
-        }
-        return (ownDevices + preloadedDevices).distinctBy { it.id }
+        val cleanTechId = activeTechId.trim()
+        if (cleanTechId.isBlank()) return emptyList()
+        return allDevices.filter { it.technicianId == cleanTechId }
     }
 
     private fun resolveActiveTechId(): String {
@@ -351,9 +345,10 @@ class GuideViewModel(
 
     fun startNewGuide(preselectedDevice: Device? = null, availableTechDevices: List<Device> = emptyList()) {
         val activeTechId = resolveActiveTechId()
-        val candidateDevices = availableTechDevices.ifEmpty { _uiState.value.availableDevices }
-        val targetDevice = preselectedDevice
-            ?: candidateDevices.firstOrNull { it.technicianId.equals(activeTechId, ignoreCase = true) }
+        val candidateDevices = availableTechDevices
+            .ifEmpty { _uiState.value.availableDevices }
+            .filter { it.technicianId == activeTechId }
+        val targetDevice = preselectedDevice?.takeIf { it.technicianId == activeTechId }
             ?: candidateDevices.firstOrNull()
         val categoryLabel = if (targetDevice?.type?.contains("PC", ignoreCase = true) == true) "PC" else "Laptop"
         val modelSpecLabel = targetDevice?.let { "${it.name} ${it.model}" } ?: ""
@@ -740,13 +735,15 @@ class GuideViewModel(
         val current = _uiState.value
         val title = current.formGuideTitle.trim()
         val activeTechId = resolveActiveTechId()
-        val allKnownDevices = (current.availableDevices + availableDevices).distinctBy { it.id }
+        val allKnownDevices = (current.availableDevices + availableDevices)
+            .distinctBy { it.id }
+            .filter { it.technicianId == activeTechId }
         val selectedDeviceId = current.formSelectedDeviceId.trim()
         val matchedDevice = allKnownDevices.find { it.id == selectedDeviceId }
 
         val titleValid = title.isNotEmpty()
         val deviceValid = selectedDeviceId.isNotBlank() &&
-            (allKnownDevices.isEmpty() || matchedDevice != null || current.editingGuideId != null)
+            (matchedDevice != null || current.editingGuideId != null)
         val stepsValid = current.formSteps.isNotEmpty() && current.formSteps.all { it.title.trim().isNotEmpty() }
 
         if (!titleValid || !deviceValid || !stepsValid) {

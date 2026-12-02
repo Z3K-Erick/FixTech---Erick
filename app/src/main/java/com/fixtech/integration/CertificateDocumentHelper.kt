@@ -8,14 +8,21 @@ import android.graphics.Paint
 import android.graphics.pdf.PdfDocument
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.util.Base64
+import android.util.Log
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.FileProvider
+import com.fixtech.data.remote.api.FixTechApiService
+import com.fixtech.data.remote.dto.FileUploadRequestDto
+import com.fixtech.di.AppContainer
 import java.io.File
 import java.io.FileOutputStream
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 data class PickedCertificateDocument(
     val fileName: String,
@@ -164,19 +171,115 @@ object CertificateDocumentHelper {
         }
     }
 
-    /**
-     * Abre el certificado (PDF, JPG o PNG) en el visor nativo del dispositivo usando FileProvider
-     * e Intent(Intent.ACTION_VIEW) con FLAG_GRANT_READ_URI_PERMISSION.
-     */
-    fun openCertificate(context: Context, localFilePath: String, mimeType: String) {
-        try {
-            val rawFile = if (localFilePath.isNotBlank()) File(localFilePath) else null
-            val targetFile = when {
-                rawFile != null && rawFile.exists() -> rawFile
-                localFilePath.isNotBlank() && File(getCertificatesDir(context), localFilePath).exists() ->
-                    File(getCertificatesDir(context), localFilePath)
-                else -> ensureFallbackPdfFile(context, localFilePath.substringAfterLast("/").ifBlank { "certificado.pdf" })
+    fun normalizeRemoteFileUrl(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isBlank()) return ""
+        if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
+            return trimmed
+        }
+        if (trimmed.startsWith("/api/files/", ignoreCase = true) ||
+            trimmed.startsWith("api/files/", ignoreCase = true) ||
+            trimmed.startsWith("/api/images/", ignoreCase = true) ||
+            trimmed.startsWith("api/images/", ignoreCase = true)
+        ) {
+            return "${AppContainer.BASE_URL.trimEnd('/')}/${trimmed.trimStart('/')}"
+        }
+        return ""
+    }
+
+    fun isRemoteUrl(rawUrl: String): Boolean {
+        val trimmed = rawUrl.trim()
+        return trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)
+    }
+
+    fun encodeFileToBase64(localFilePath: String): String? {
+        return try {
+            val file = File(localFilePath)
+            if (!file.exists() || !file.isFile || file.length() <= 0L) return null
+            val bytes = file.readBytes()
+            if (bytes.isEmpty()) return null
+            Base64.encodeToString(bytes, Base64.NO_WRAP)
+        } catch (e: Exception) {
+            Log.e("CertificateDocHelper", "Error reading certificate file: $localFilePath", e)
+            null
+        }
+    }
+
+    suspend fun uploadCertificateFileIfNeeded(
+        localFilePath: String,
+        fileName: String,
+        mimeType: String,
+        apiService: FixTechApiService?
+    ): String {
+        val trimmedPath = localFilePath.trim()
+        if (isRemoteUrl(trimmedPath)) return trimmedPath
+        if (trimmedPath.isBlank() || apiService == null) return ""
+
+        return withContext(Dispatchers.IO) {
+            val base64 = encodeFileToBase64(trimmedPath) ?: return@withContext ""
+            val resolvedFileName = fileName.trim().ifBlank { File(trimmedPath).name.ifBlank { "certificado.pdf" } }
+            val resolvedMime = mimeType.trim().ifBlank { "application/pdf" }
+            var lastError: Exception? = null
+            repeat(2) { attempt ->
+                try {
+                    val response = apiService.uploadFile(
+                        FileUploadRequestDto(
+                            base64 = base64,
+                            fileName = resolvedFileName,
+                            contentType = resolvedMime
+                        )
+                    )
+                    val remoteUrl = normalizeRemoteFileUrl(response.url)
+                    if (remoteUrl.isNotBlank()) {
+                        return@withContext remoteUrl
+                    }
+                } catch (e: Exception) {
+                    lastError = e
+                    Log.w("CertificateDocHelper", "Certificate upload attempt ${attempt + 1} failed: ${e.message}")
+                }
             }
+            Log.e("CertificateDocHelper", "All certificate upload attempts failed for $trimmedPath", lastError)
+            ""
+        }
+    }
+
+    /**
+     * Abre el certificado (PDF, JPG o PNG) desde almacenamiento local (FileProvider) o desde su URL
+     * en el servidor (Render) usando Intent(Intent.ACTION_VIEW).
+     */
+    fun openCertificate(
+        context: Context,
+        localFilePath: String,
+        mimeType: String,
+        remoteFileUrl: String = ""
+    ) {
+        try {
+            val trimmedLocal = localFilePath.trim()
+            val normalizedRemote = normalizeRemoteFileUrl(
+                remoteFileUrl.ifBlank { if (isRemoteUrl(trimmedLocal)) trimmedLocal else "" }
+            )
+
+            val rawFile = if (trimmedLocal.isNotBlank() && !isRemoteUrl(trimmedLocal)) File(trimmedLocal) else null
+            val existingLocalFile = when {
+                rawFile != null && rawFile.exists() -> rawFile
+                trimmedLocal.isNotBlank() && !isRemoteUrl(trimmedLocal) &&
+                    File(getCertificatesDir(context), trimmedLocal).exists() ->
+                    File(getCertificatesDir(context), trimmedLocal)
+                else -> null
+            }
+
+            // Si no existe archivo local pero sí tenemos URL del servidor, abrimos la URL directamente
+            if (existingLocalFile == null && normalizedRemote.isNotBlank()) {
+                val remoteUri = Uri.parse(normalizedRemote)
+                val browserIntent = Intent(Intent.ACTION_VIEW, remoteUri).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(browserIntent)
+                return
+            }
+
+            val targetFile = existingLocalFile
+                ?: ensureFallbackPdfFile(context, trimmedLocal.substringAfterLast("/").ifBlank { "certificado.pdf" })
 
             if (targetFile == null || !targetFile.exists()) {
                 Toast.makeText(context, "No se encontró el archivo del certificado.", Toast.LENGTH_SHORT).show()

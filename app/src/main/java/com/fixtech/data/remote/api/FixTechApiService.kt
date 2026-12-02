@@ -2,7 +2,10 @@ package com.fixtech.data.remote.api
 
 import com.fixtech.data.remote.dto.ApiMessageResponseDto
 import com.fixtech.data.remote.dto.AuthResponseDto
+import com.fixtech.data.remote.dto.CertificateDto
 import com.fixtech.data.remote.dto.DeviceDto
+import com.fixtech.data.remote.dto.FileUploadRequestDto
+import com.fixtech.data.remote.dto.FileUploadResponseDto
 import com.fixtech.data.remote.dto.GuideDto
 import com.fixtech.data.remote.dto.ImageUploadRequestDto
 import com.fixtech.data.remote.dto.ImageUploadResponseDto
@@ -35,6 +38,24 @@ interface FixTechApiService {
 
     @GET("api/users/{id}")
     suspend fun getUserById(@Path("id") id: String): UserDto
+
+    @GET("api/users/{id}/certificates")
+    suspend fun getUserCertificates(@Path("id") technicianId: String): List<CertificateDto>
+
+    @POST("api/users/{id}/certificates")
+    suspend fun addUserCertificate(
+        @Path("id") technicianId: String,
+        @Body certificate: CertificateDto
+    ): CertificateDto
+
+    @DELETE("api/users/{id}/certificates/{certId}")
+    suspend fun deleteUserCertificate(
+        @Path("id") technicianId: String,
+        @Path("certId") certificateId: String
+    ): Response<Unit>
+
+    @POST("api/files")
+    suspend fun uploadFile(@Body request: FileUploadRequestDto): FileUploadResponseDto
 
     @POST("api/images")
     suspend fun uploadImage(@Body request: ImageUploadRequestDto): ImageUploadResponseDto

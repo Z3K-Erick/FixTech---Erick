@@ -7,5 +7,6 @@ data class Certificate(
     val institution: String,
     val fileName: String,
     val localFilePath: String = "",
+    val fileUrl: String = "",
     val mimeType: String = "application/pdf"
 )

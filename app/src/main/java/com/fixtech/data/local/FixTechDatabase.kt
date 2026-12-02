@@ -26,7 +26,7 @@ import com.fixtech.data.local.entity.UserFavoriteGuideEntity
         UserEntity::class,
         CertificateEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class FixTechDatabase : RoomDatabase() {

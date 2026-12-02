@@ -99,7 +99,7 @@ class AppContainer(context: Context) {
                     AuthViewModel(authRepository, sessionManager) as T
                 }
                 modelClass.isAssignableFrom(HomeViewModel::class.java) -> {
-                    HomeViewModel(deviceRepository, authRepository) as T
+                    HomeViewModel(deviceRepository, authRepository, sessionManager) as T
                 }
                 modelClass.isAssignableFrom(GuideViewModel::class.java) -> {
                     GuideViewModel(guideRepository, authRepository, deviceRepository, sessionManager) as T

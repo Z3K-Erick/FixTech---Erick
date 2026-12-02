@@ -1,6 +1,8 @@
 package com.fixtech.data.remote.dto
 
+import com.fixtech.data.local.entity.CertificateEntity
 import com.fixtech.data.local.entity.UserEntity
+import com.fixtech.domain.model.Certificate
 import com.fixtech.domain.model.User
 
 data class UserDto(
@@ -87,4 +89,59 @@ data class ImageUploadRequestDto(
 
 data class ImageUploadResponseDto(
     val url: String
+)
+
+data class FileUploadRequestDto(
+    val base64: String,
+    val fileName: String = "certificado.pdf",
+    val contentType: String = "application/pdf"
+)
+
+data class FileUploadResponseDto(
+    val id: String = "",
+    val url: String = "",
+    val fileName: String = "",
+    val contentType: String = ""
+)
+
+data class CertificateDto(
+    val id: String = "",
+    val technicianId: String = "",
+    val title: String = "",
+    val institution: String = "",
+    val fileName: String = "",
+    val fileUrl: String = "",
+    val mimeType: String = "application/pdf"
+) {
+    fun toDomain(localFilePath: String = ""): Certificate = Certificate(
+        id = id,
+        technicianId = technicianId,
+        title = title,
+        institution = institution,
+        fileName = fileName,
+        localFilePath = localFilePath,
+        fileUrl = fileUrl,
+        mimeType = mimeType
+    )
+
+    fun toEntity(localFilePath: String = ""): CertificateEntity = CertificateEntity(
+        id = id,
+        technicianId = technicianId,
+        title = title,
+        institution = institution,
+        fileName = fileName,
+        localFilePath = localFilePath,
+        fileUrl = fileUrl,
+        mimeType = mimeType
+    )
+}
+
+fun Certificate.toDto(): CertificateDto = CertificateDto(
+    id = id,
+    technicianId = technicianId,
+    title = title,
+    institution = institution,
+    fileName = fileName,
+    fileUrl = fileUrl,
+    mimeType = mimeType
 )

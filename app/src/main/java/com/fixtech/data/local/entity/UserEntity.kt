@@ -22,5 +22,6 @@ data class CertificateEntity(
     val institution: String,
     val fileName: String,
     val localFilePath: String = "",
+    val fileUrl: String = "",
     val mimeType: String = "application/pdf"
 )

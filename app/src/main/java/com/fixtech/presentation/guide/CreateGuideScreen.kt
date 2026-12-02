@@ -122,16 +122,14 @@ fun CreateGuideScreen(
         guideViewModel.syncDevicesForGuideForm()
     }
 
-    // Dispositivos observados directamente desde DeviceRepository en GuideViewModel
-    // (incluye tanto los creados por el técnico logueado en SessionManager como los precargados)
-    val techDevices = remember(uiState.availableDevices, homeState.catalogDevices, uiState.activeTechnicianId) {
-        if (uiState.availableDevices.isNotEmpty()) {
-            uiState.availableDevices
+    // Dispositivos filtrados estrictamente por el técnico actual (SessionManager)
+    val currentTechId = uiState.activeTechnicianId.trim()
+    val techDevices = remember(uiState.availableDevices, homeState.catalogDevices, currentTechId) {
+        if (currentTechId.isBlank()) {
+            emptyList()
         } else {
-            val activeId = uiState.activeTechnicianId.ifBlank { Constants.DEFAULT_TECH_ID }
-            val own = homeState.catalogDevices.filter { it.technicianId.equals(activeId, ignoreCase = true) }
-            val preloaded = homeState.catalogDevices.filter { it.technicianId == Constants.DEFAULT_TECH_ID }
-            (own + preloaded).distinctBy { it.id }
+            val source = uiState.availableDevices.ifEmpty { homeState.catalogDevices }
+            source.filter { it.technicianId == currentTechId }
         }
     }
 

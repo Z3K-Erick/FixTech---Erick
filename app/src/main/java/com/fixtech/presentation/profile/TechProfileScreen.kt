@@ -322,7 +322,8 @@ fun TechProfileContent(
                 CertificateDocumentHelper.openCertificate(
                     context = context,
                     localFilePath = cert.localFilePath.ifBlank { cert.fileName },
-                    mimeType = cert.mimeType
+                    mimeType = cert.mimeType,
+                    remoteFileUrl = cert.fileUrl
                 )
             }
         )
@@ -832,7 +833,8 @@ fun TechProfileContent(
                             CertificateDocumentHelper.openCertificate(
                                 context = context,
                                 localFilePath = cert.localFilePath.ifBlank { cert.fileName },
-                                mimeType = cert.mimeType
+                                mimeType = cert.mimeType,
+                                remoteFileUrl = cert.fileUrl
                             )
                         },
                     shape = RoundedCornerShape(10.dp),

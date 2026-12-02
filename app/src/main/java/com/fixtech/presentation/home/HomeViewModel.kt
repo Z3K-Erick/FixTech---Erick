@@ -3,6 +3,7 @@ package com.fixtech.presentation.home
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.fixtech.core.common.Constants
+import com.fixtech.data.local.SessionManager
 import com.fixtech.domain.model.Device
 import com.fixtech.domain.repository.AuthRepository
 import com.fixtech.domain.repository.DeviceRepository
@@ -11,6 +12,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -18,7 +20,8 @@ import kotlinx.coroutines.launch
 @OptIn(ExperimentalCoroutinesApi::class)
 class HomeViewModel(
     private val deviceRepository: DeviceRepository,
-    private val authRepository: AuthRepository
+    private val authRepository: AuthRepository,
+    private val sessionManager: SessionManager? = null
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(HomeUiState())
@@ -329,8 +332,20 @@ class HomeViewModel(
         viewModelScope.launch {
             _uiState.update { it.copy(isSavingDevice = true, errorMessage = null) }
             try {
+                val session = sessionManager?.sessionFlow?.firstOrNull()
+                val resolvedTechId = when {
+                    session != null && session.role.equals("TECH", ignoreCase = true) && session.userId.isNotBlank() ->
+                        session.userId.trim()
+                    else -> techId
+                }
+                val resolvedTechName = when {
+                    session != null && session.role.equals("TECH", ignoreCase = true) && session.userName.isNotBlank() ->
+                        session.userName.trim()
+                    else -> techName
+                }
+
                 val roomDuplicate = deviceRepository.existsDuplicateDevice(
-                    technicianId = techId,
+                    technicianId = resolvedTechId,
                     model = modelText,
                     type = normalizedCategory,
                     excludeDeviceId = current.editingDeviceId
@@ -354,8 +369,8 @@ class HomeViewModel(
                     name = brandText,
                     model = modelText,
                     type = normalizedCategory,
-                    technicianId = techId,
-                    technicianName = techName,
+                    technicianId = resolvedTechId,
+                    technicianName = resolvedTechName,
                     imageUrl = current.newDeviceImageUri,
                     ram = current.newDeviceRam,
                     storage = current.newDeviceStorage,

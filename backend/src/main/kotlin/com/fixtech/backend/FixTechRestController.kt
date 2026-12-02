@@ -13,6 +13,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 import org.springframework.http.CacheControl
+import org.springframework.http.HttpHeaders
 import org.springframework.http.HttpStatus
 import org.springframework.http.MediaType
 import org.springframework.http.ResponseEntity
@@ -80,6 +81,29 @@ data class ImageUploadResponseDto(
     val url: String
 )
 
+data class FileUploadRequestDto(
+    val base64: String = "",
+    val fileName: String = "",
+    val contentType: String = "application/octet-stream"
+)
+
+data class FileUploadResponseDto(
+    val id: String = "",
+    val url: String = "",
+    val fileName: String = "",
+    val contentType: String = ""
+)
+
+data class CertificateDto(
+    val id: String = "",
+    val technicianId: String = "",
+    val title: String = "",
+    val institution: String = "",
+    val fileName: String = "",
+    val fileUrl: String = "",
+    val mimeType: String = "application/pdf"
+)
+
 data class DeviceDto(
     val id: String = "",
     val name: String = "",
@@ -132,6 +156,12 @@ private data class VerificationCodeEntry(
     val expiresAtMillis: Long
 )
 
+private data class StoredFileEntry(
+    val bytes: ByteArray,
+    val contentType: String,
+    val fileName: String
+)
+
 @RestController
 @RequestMapping("/api")
 @CrossOrigin(origins = ["*"])
@@ -145,6 +175,8 @@ class FixTechRestController(
     private val devices = CopyOnWriteArrayList<DeviceDto>()
     private val guides = CopyOnWriteArrayList<GuideDto>()
     private val imagesById = ConcurrentHashMap<String, ByteArray>()
+    private val filesById = ConcurrentHashMap<String, StoredFileEntry>()
+    private val certificatesByTechId = ConcurrentHashMap<String, CopyOnWriteArrayList<CertificateDto>>()
     private val publicBaseUrl: String = (System.getenv("PUBLIC_BASE_URL")?.trim()?.trimEnd('/')
         ?.takeIf { it.isNotBlank() }) ?: "https://fixtech-erick.onrender.com"
     private val secureRandom = SecureRandom()
@@ -734,6 +766,76 @@ class FixTechRestController(
     }
 
     // =========================================================================
+    // Certificados por Técnico (GET / POST / DELETE)
+    // =========================================================================
+
+    private fun resolveTechKeyForCertificates(rawId: String): String {
+        val cleanId = rawId.trim()
+        val matchedKey = certificatesByTechId.keys.find { it.equals(cleanId, ignoreCase = true) }
+        return matchedKey ?: cleanId
+    }
+
+    @GetMapping("/users/{id}/certificates")
+    fun getUserCertificates(@PathVariable id: String): List<CertificateDto> {
+        val cleanId = id.trim()
+        if (cleanId.isBlank()) return emptyList()
+        val key = resolveTechKeyForCertificates(cleanId)
+        return certificatesByTechId[key]?.toList() ?: emptyList()
+    }
+
+    @PostMapping("/users/{id}/certificates")
+    fun addUserCertificate(
+        @PathVariable id: String,
+        @RequestBody certificate: CertificateDto
+    ): ResponseEntity<CertificateDto> {
+        val cleanTechId = id.trim()
+        val cleanTitle = certificate.title.trim()
+        if (cleanTechId.isBlank() || cleanTitle.isBlank()) {
+            return ResponseEntity.badRequest().build()
+        }
+
+        val resolvedId = certificate.id.trim().ifBlank {
+            "cert_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}"
+        }
+        val resolvedFileName = certificate.fileName.trim().ifBlank { "certificado.pdf" }
+        val resolvedMimeType = resolveContentType(certificate.mimeType, resolvedFileName)
+        val savedCertificate = certificate.copy(
+            id = resolvedId,
+            technicianId = cleanTechId,
+            title = cleanTitle,
+            institution = certificate.institution.trim(),
+            fileName = resolvedFileName,
+            fileUrl = normalizeStoredFileUrl(certificate.fileUrl),
+            mimeType = resolvedMimeType
+        )
+
+        val key = resolveTechKeyForCertificates(cleanTechId)
+        val list = certificatesByTechId.computeIfAbsent(key) { CopyOnWriteArrayList() }
+        synchronized(list) {
+            val existingIdx = list.indexOfFirst { it.id == savedCertificate.id }
+            if (existingIdx >= 0) {
+                list[existingIdx] = savedCertificate
+            } else {
+                list.add(savedCertificate)
+            }
+        }
+        return ResponseEntity.ok(savedCertificate)
+    }
+
+    @DeleteMapping("/users/{id}/certificates/{certId}")
+    fun deleteUserCertificate(
+        @PathVariable id: String,
+        @PathVariable certId: String
+    ): ResponseEntity<Void> {
+        val cleanId = id.trim()
+        if (cleanId.isNotBlank()) {
+            val key = resolveTechKeyForCertificates(cleanId)
+            certificatesByTechId[key]?.removeIf { it.id == certId }
+        }
+        return ResponseEntity.noContent().build()
+    }
+
+    // =========================================================================
     // Imágenes compartidas entre dispositivos
     // =========================================================================
 
@@ -795,6 +897,131 @@ class FixTechRestController(
             .contentLength(bytes.size.toLong())
             .cacheControl(CacheControl.maxAge(1, TimeUnit.DAYS).cachePublic())
             .body(bytes)
+    }
+
+    // =========================================================================
+    // Archivos compartidos (PDF / Imágenes de certificados)
+    // =========================================================================
+
+    private fun buildPublicFileUrl(fileId: String): String {
+        return "$publicBaseUrl/api/files/$fileId"
+    }
+
+    private fun normalizeStoredFileUrl(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isBlank()) return ""
+        if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
+            return trimmed
+        }
+        if (trimmed.startsWith("/api/files/", ignoreCase = true) || trimmed.startsWith("api/files/", ignoreCase = true) ||
+            trimmed.startsWith("/api/images/", ignoreCase = true) || trimmed.startsWith("api/images/", ignoreCase = true)
+        ) {
+            return "$publicBaseUrl/${trimmed.trimStart('/')}"
+        }
+        if (trimmed.startsWith("content://", ignoreCase = true) || trimmed.startsWith("file://", ignoreCase = true)) {
+            return ""
+        }
+        return ""
+    }
+
+    private fun resolveContentType(rawContentType: String?, fileName: String?): String {
+        val candidate = rawContentType?.trim().orEmpty()
+        if (candidate.isNotBlank() && !candidate.equals("application/octet-stream", ignoreCase = true)) {
+            try {
+                return MediaType.parseMediaType(candidate).toString()
+            } catch (_: Exception) {
+            }
+        }
+        val lower = fileName?.trim()?.lowercase().orEmpty()
+        return when {
+            lower.endsWith(".pdf") -> MediaType.APPLICATION_PDF_VALUE
+            lower.endsWith(".png") -> MediaType.IMAGE_PNG_VALUE
+            lower.endsWith(".jpg") || lower.endsWith(".jpeg") -> MediaType.IMAGE_JPEG_VALUE
+            else -> MediaType.APPLICATION_OCTET_STREAM_VALUE
+        }
+    }
+
+    @PostMapping("/files", consumes = [MediaType.APPLICATION_JSON_VALUE])
+    fun uploadFileBase64(@RequestBody request: FileUploadRequestDto): ResponseEntity<FileUploadResponseDto> {
+        val raw = request.base64.trim()
+        if (raw.isBlank()) {
+            return ResponseEntity.badRequest().build()
+        }
+        val cleaned = if (raw.contains(",")) raw.substringAfter(",") else raw
+        val bytes = try {
+            Base64.getMimeDecoder().decode(cleaned)
+        } catch (_: IllegalArgumentException) {
+            return ResponseEntity.badRequest().build()
+        }
+        if (bytes.isEmpty()) {
+            return ResponseEntity.badRequest().build()
+        }
+        val fileName = request.fileName.trim().ifBlank { "certificado.pdf" }
+        val contentType = resolveContentType(request.contentType, fileName)
+        val fileId = UUID.randomUUID().toString()
+        filesById[fileId] = StoredFileEntry(
+            bytes = bytes,
+            contentType = contentType,
+            fileName = fileName
+        )
+        return ResponseEntity.ok(
+            FileUploadResponseDto(
+                id = fileId,
+                url = buildPublicFileUrl(fileId),
+                fileName = fileName,
+                contentType = contentType
+            )
+        )
+    }
+
+    @PostMapping("/files", consumes = [MediaType.MULTIPART_FORM_DATA_VALUE])
+    fun uploadFileMultipart(
+        @RequestParam("file") file: MultipartFile,
+        @RequestParam("fileName", required = false) customFileName: String? = null,
+        @RequestParam("contentType", required = false) customContentType: String? = null
+    ): ResponseEntity<FileUploadResponseDto> {
+        val bytes = file.bytes
+        if (bytes.isEmpty()) {
+            return ResponseEntity.badRequest().build()
+        }
+        val fileName = customFileName?.trim()?.takeIf { it.isNotBlank() }
+            ?: file.originalFilename?.trim()?.takeIf { it.isNotBlank() }
+            ?: "certificado.pdf"
+        val contentType = resolveContentType(
+            customContentType?.takeIf { it.isNotBlank() } ?: file.contentType,
+            fileName
+        )
+        val fileId = UUID.randomUUID().toString()
+        filesById[fileId] = StoredFileEntry(
+            bytes = bytes,
+            contentType = contentType,
+            fileName = fileName
+        )
+        return ResponseEntity.ok(
+            FileUploadResponseDto(
+                id = fileId,
+                url = buildPublicFileUrl(fileId),
+                fileName = fileName,
+                contentType = contentType
+            )
+        )
+    }
+
+    @GetMapping("/files/{id}")
+    fun getFile(@PathVariable id: String): ResponseEntity<ByteArray> {
+        val entry = filesById[id] ?: return ResponseEntity.notFound().build()
+        val mediaType = try {
+            MediaType.parseMediaType(entry.contentType)
+        } catch (_: Exception) {
+            MediaType.APPLICATION_OCTET_STREAM
+        }
+        val safeFileName = entry.fileName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        return ResponseEntity.ok()
+            .contentType(mediaType)
+            .contentLength(entry.bytes.size.toLong())
+            .header(HttpHeaders.CONTENT_DISPOSITION, "inline; filename=\"$safeFileName\"")
+            .cacheControl(CacheControl.maxAge(1, TimeUnit.DAYS).cachePublic())
+            .body(entry.bytes)
     }
 
     // =========================================================================

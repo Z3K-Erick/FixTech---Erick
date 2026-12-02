@@ -11,6 +11,7 @@ import com.fixtech.data.local.entity.toDomain
 import com.fixtech.data.local.entity.toEntity
 import com.fixtech.data.remote.api.FixTechApiService
 import com.fixtech.data.remote.dto.ApiMessageResponseDto
+import com.fixtech.data.remote.dto.CertificateDto
 import com.fixtech.data.remote.dto.LoginRequestDto
 import com.fixtech.data.remote.dto.RegisterRequestDto
 import com.fixtech.data.remote.dto.SendCodeRequestDto
@@ -19,6 +20,7 @@ import com.fixtech.data.remote.dto.VerifyCodeRequestDto
 import com.fixtech.domain.model.Certificate
 import com.fixtech.domain.model.User
 import com.fixtech.domain.repository.AuthRepository
+import com.fixtech.integration.CertificateDocumentHelper
 import com.google.gson.Gson
 import java.io.File
 import java.io.IOException
@@ -713,20 +715,60 @@ class AuthRepositoryImpl(
         fileName: String,
         localFilePath: String,
         mimeType: String
-    ) {
-        val cert = CertificateEntity(
-            id = "cert_${System.currentTimeMillis()}",
-            technicianId = technicianId,
-            title = title.trim(),
-            institution = institution.trim(),
-            fileName = fileName.trim(),
+    ) = withContext(Dispatchers.IO) {
+        val cleanTechId = technicianId.trim().ifBlank { Constants.DEFAULT_TECH_ID }
+        val cleanTitle = title.trim()
+        val cleanInstitution = institution.trim()
+        val cleanFileName = fileName.trim().ifBlank { "certificado.pdf" }
+        val cleanMime = mimeType.trim().ifBlank { "application/pdf" }
+        val certId = "cert_${System.currentTimeMillis()}"
+
+        val uploadedFileUrl = CertificateDocumentHelper.uploadCertificateFileIfNeeded(
             localFilePath = localFilePath,
-            mimeType = mimeType
+            fileName = cleanFileName,
+            mimeType = cleanMime,
+            apiService = apiService
         )
-        userDao.insertCertificate(cert)
+
+        val localEntity = CertificateEntity(
+            id = certId,
+            technicianId = cleanTechId,
+            title = cleanTitle,
+            institution = cleanInstitution,
+            fileName = cleanFileName,
+            localFilePath = localFilePath,
+            fileUrl = uploadedFileUrl,
+            mimeType = cleanMime
+        )
+        userDao.insertCertificate(localEntity)
+
+        val api = apiService
+        if (api != null) {
+            try {
+                val remoteSaved = api.addUserCertificate(
+                    technicianId = cleanTechId,
+                    certificate = CertificateDto(
+                        id = certId,
+                        technicianId = cleanTechId,
+                        title = cleanTitle,
+                        institution = cleanInstitution,
+                        fileName = cleanFileName,
+                        fileUrl = uploadedFileUrl,
+                        mimeType = cleanMime
+                    )
+                )
+                if (remoteSaved.id.isNotBlank()) {
+                    userDao.insertCertificate(
+                        remoteSaved.toEntity(localFilePath = localFilePath)
+                    )
+                }
+            } catch (_: Exception) {
+                // Fallback offline resiliente: permanece guardado localmente en Room
+            }
+        }
     }
 
-    override suspend fun deleteCertificate(certificateId: String) {
+    override suspend fun deleteCertificate(certificateId: String) = withContext(Dispatchers.IO) {
         val existing = userDao.getCertificateById(certificateId)
         if (existing != null && existing.localFilePath.isNotBlank()) {
             try {
@@ -735,7 +777,61 @@ class AuthRepositoryImpl(
             }
         }
         userDao.deleteCertificateById(certificateId)
+
+        val api = apiService
+        val techId = existing?.technicianId?.ifBlank { _currentTech.value.id } ?: _currentTech.value.id
+        if (api != null && techId.isNotBlank()) {
+            try {
+                api.deleteUserCertificate(techId, certificateId)
+            } catch (_: Exception) {
+                // Silencioso si no hay conexión
+            }
+        }
     }
+
+    override suspend fun refreshCertificatesForTech(technicianId: String): List<Certificate> =
+        withContext(Dispatchers.IO) {
+            val cleanId = technicianId.trim()
+            if (cleanId.isBlank()) return@withContext emptyList()
+
+            val localExisting = userDao.getCertificatesForTech(cleanId)
+            val localById = localExisting.associateBy { it.id }
+
+            val api = apiService
+            if (api != null) {
+                try {
+                    val remoteCerts = api.getUserCertificates(cleanId)
+                    val remoteIds = remoteCerts.map { it.id }.toSet()
+
+                    // Eliminar en Room los certificados que provenían del servidor y ya fueron borrados allá
+                    localExisting.forEach { local ->
+                        if (local.fileUrl.isNotBlank() && local.id !in remoteIds) {
+                            userDao.deleteCertificateById(local.id)
+                        }
+                    }
+
+                    val mergedEntities = remoteCerts
+                        .filter { it.id.isNotBlank() }
+                        .map { dto ->
+                            val existingLocalPath = localById[dto.id]?.localFilePath.orEmpty()
+                            val normalizedUrl = CertificateDocumentHelper.normalizeRemoteFileUrl(dto.fileUrl)
+                            dto.copy(
+                                technicianId = dto.technicianId.ifBlank { cleanId },
+                                fileUrl = normalizedUrl.ifBlank { dto.fileUrl }
+                            ).toEntity(localFilePath = existingLocalPath)
+                        }
+
+                    if (mergedEntities.isNotEmpty()) {
+                        userDao.insertCertificates(mergedEntities)
+                    }
+
+                    return@withContext userDao.getCertificatesForTech(cleanId).map { it.toDomain() }
+                } catch (_: Exception) {
+                    // Fallback offline resiliente a Room
+                }
+            }
+            localExisting.map { it.toDomain() }
+        }
 
     override suspend fun logoutUser() {
         // Limpia únicamente la sesión en DataStore; mantiene las tablas de Room intactas

@@ -97,18 +97,18 @@ fun PublicTechProfileScreen(
     val techDevices = homeState.catalogDevices.filter { it.technicianId == techId }
     val techGuides = guideState.guides.filter { it.technicianId == techId }
 
-    // Consulta en Room de los certificados reales asociados a este technicianId
+    val loadedForTarget = publicTechState.technicianId == techId
+
+    // Consulta en Room + Render de los certificados reales asociados a este technicianId
     val roomCertificates by remember(techId) {
         profileViewModel.observeCertificatesForTech(techId)
     }.collectAsStateWithLifecycle(initialValue = homeState.techCertificatesByAdmin[techId] ?: emptyList())
 
-    val techCertificates = if (roomCertificates.isNotEmpty()) {
-        roomCertificates
-    } else {
-        homeState.techCertificatesByAdmin[techId] ?: emptyList()
+    val techCertificates = when {
+        loadedForTarget && publicTechState.certificates.isNotEmpty() -> publicTechState.certificates
+        roomCertificates.isNotEmpty() -> roomCertificates
+        else -> homeState.techCertificatesByAdmin[techId] ?: emptyList()
     }
-
-    val loadedForTarget = publicTechState.technicianId == techId
     val techName = (if (loadedForTarget) publicTechState.fullName else "").ifBlank {
         techDevices.firstOrNull()?.technicianName?.takeIf { it.isNotBlank() }
             ?: techGuides.firstOrNull()?.technicianName?.takeIf { it.isNotBlank() }
@@ -326,8 +326,9 @@ fun PublicTechProfileScreen(
                             .clickable {
                                 CertificateDocumentHelper.openCertificate(
                                     context = context,
-                                    localFilePath = cert.localFilePath.ifBlank { cert.fileName },
-                                    mimeType = cert.mimeType
+                                    localFilePath = cert.localFilePath,
+                                    mimeType = cert.mimeType,
+                                    remoteFileUrl = cert.fileUrl
                                 )
                             },
                         shape = RoundedCornerShape(10.dp),
