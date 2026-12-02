@@ -427,36 +427,56 @@ fun TechProfileContent(
         }
 
         // 1) Avatar circular cliqueable (AsyncImage o inicial + ícono de cámara), Nombre real, Correo real y etiqueta
+        val techAvatarUrl = uiState.techAvatarUri?.trim()?.takeIf { it.isNotBlank() }
+        var techAvatarLoadFailed by remember(techAvatarUrl) { mutableStateOf(false) }
+
         Box(
             modifier = Modifier
                 .size(84.dp)
-                .clickable { launchAvatarPicker() },
+                .clickable(enabled = !uiState.isUploadingAvatar) { launchAvatarPicker() },
             contentAlignment = Alignment.Center
         ) {
-            if (!uiState.techAvatarUri.isNullOrBlank()) {
+            Box(
+                modifier = Modifier
+                    .size(80.dp)
+                    .clip(CircleShape)
+                    .background(PrimaryBlue.copy(alpha = 0.2f), shape = CircleShape)
+                    .border(2.dp, PrimaryBlue.copy(alpha = 0.45f), shape = CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = uiState.techInitial,
+                    fontSize = 32.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = PrimaryBlue
+                )
+            }
+
+            if (techAvatarUrl != null && !techAvatarLoadFailed) {
                 AsyncImage(
-                    model = uiState.techAvatarUri,
+                    model = techAvatarUrl,
                     contentDescription = "Foto de perfil de ${uiState.techName}",
                     contentScale = ContentScale.Crop,
+                    onError = { techAvatarLoadFailed = true },
                     modifier = Modifier
                         .size(80.dp)
                         .clip(CircleShape)
                         .border(2.dp, PrimaryBlue.copy(alpha = 0.65f), CircleShape)
                 )
-            } else {
+            }
+
+            if (uiState.isUploadingAvatar) {
                 Box(
                     modifier = Modifier
                         .size(80.dp)
                         .clip(CircleShape)
-                        .background(PrimaryBlue.copy(alpha = 0.2f), shape = CircleShape)
-                        .border(2.dp, PrimaryBlue.copy(alpha = 0.45f), shape = CircleShape),
+                        .background(BackgroundDark.copy(alpha = 0.65f)),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = uiState.techInitial,
-                        fontSize = 32.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = PrimaryBlue
+                    CircularProgressIndicator(
+                        color = PrimaryBlue,
+                        strokeWidth = 2.5.dp,
+                        modifier = Modifier.size(26.dp)
                     )
                 }
             }

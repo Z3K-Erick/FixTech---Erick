@@ -43,7 +43,9 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -85,7 +87,8 @@ fun PublicTechProfileScreen(
     val guideState by guideViewModel.uiState.collectAsStateWithLifecycle()
     val publicTechState by profileViewModel.publicTechProfile.collectAsStateWithLifecycle()
 
-    val techId = techIdArg?.takeIf { it.isNotBlank() } ?: homeState.selectedPublicTechId
+    val techId = techIdArg?.trim()?.takeIf { it.isNotBlank() }
+        ?: homeState.selectedPublicTechId.trim()
 
     LaunchedEffect(techId) {
         if (techId.isNotBlank()) {
@@ -94,10 +97,15 @@ fun PublicTechProfileScreen(
         }
     }
 
-    val techDevices = homeState.catalogDevices.filter { it.technicianId == techId }
-    val techGuides = guideState.guides.filter { it.technicianId == techId }
+    val techDevices = homeState.catalogDevices.filter {
+        techId.isNotBlank() && it.technicianId.trim().equals(techId, ignoreCase = true)
+    }
+    val techGuides = guideState.guides.filter {
+        techId.isNotBlank() && it.technicianId.trim().equals(techId, ignoreCase = true)
+    }
 
-    val loadedForTarget = publicTechState.technicianId == techId
+    val loadedForTarget = techId.isNotBlank() &&
+        publicTechState.technicianId.trim().equals(techId, ignoreCase = true)
 
     // Consulta en Room + Render de los certificados reales asociados a este technicianId
     val roomCertificates by remember(techId) {
@@ -109,7 +117,7 @@ fun PublicTechProfileScreen(
         roomCertificates.isNotEmpty() -> roomCertificates
         else -> homeState.techCertificatesByAdmin[techId] ?: emptyList()
     }
-    val techName = (if (loadedForTarget) publicTechState.fullName else "").ifBlank {
+    val techName = (if (loadedForTarget) publicTechState.fullName else "").trim().ifBlank {
         techDevices.firstOrNull()?.technicianName?.takeIf { it.isNotBlank() }
             ?: techGuides.firstOrNull()?.technicianName?.takeIf { it.isNotBlank() }
             ?: when (techId) {
@@ -119,7 +127,9 @@ fun PublicTechProfileScreen(
             }
     }
 
-    val techAvatarUri = if (loadedForTarget) publicTechState.avatarUri else null
+    val techAvatarUri = (if (loadedForTarget) publicTechState.avatarUri else null)
+        ?.trim()
+        ?.takeIf { it.isNotBlank() }
 
     val techSpecialty = if (techId == "admin-other") {
         "Especialista en Diagnóstico de Laptops y GPU"
@@ -128,6 +138,9 @@ fun PublicTechProfileScreen(
     }
 
     val initial = techName.firstOrNull()?.uppercase() ?: "T"
+    val isProfileLoading = (loadedForTarget && publicTechState.isLoading) ||
+        homeState.isLoading ||
+        guideState.isLoading
 
     Scaffold(
         topBar = {
@@ -164,7 +177,7 @@ fun PublicTechProfileScreen(
                 .padding(horizontal = 20.dp, vertical = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            if (homeState.isLoading || guideState.isLoading || publicTechState.isLoading) {
+            if (isProfileLoading) {
                 CircularProgressIndicator(
                     color = PrimaryBlue,
                     modifier = Modifier.padding(bottom = 16.dp)
@@ -180,31 +193,31 @@ fun PublicTechProfileScreen(
                 )
             }
 
-            // Avatar circular (AsyncImage o inicial), nombre y especialidad del técnico
-            if (!techAvatarUri.isNullOrBlank()) {
-                AsyncImage(
-                    model = techAvatarUri,
-                    contentDescription = "Foto de perfil de $techName",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(76.dp)
-                        .clip(CircleShape)
-                        .border(2.dp, PrimaryBlue.copy(alpha = 0.5f), CircleShape)
+            // Avatar circular (AsyncImage con fallback seguro a inicial si la URL es nula/vacía o falla)
+            var avatarLoadFailed by remember(techAvatarUri) { mutableStateOf(false) }
+            Box(
+                modifier = Modifier
+                    .size(76.dp)
+                    .clip(CircleShape)
+                    .background(PrimaryBlue.copy(alpha = 0.2f), shape = CircleShape)
+                    .border(2.dp, PrimaryBlue.copy(alpha = 0.5f), shape = CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = initial,
+                    fontSize = 30.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = PrimaryBlue
                 )
-            } else {
-                Box(
-                    modifier = Modifier
-                        .size(76.dp)
-                        .clip(CircleShape)
-                        .background(PrimaryBlue.copy(alpha = 0.2f), shape = CircleShape)
-                        .border(2.dp, PrimaryBlue.copy(alpha = 0.5f), shape = CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = initial,
-                        fontSize = 30.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = PrimaryBlue
+                if (techAvatarUri != null && !avatarLoadFailed) {
+                    AsyncImage(
+                        model = techAvatarUri,
+                        contentDescription = "Foto de perfil de $techName",
+                        contentScale = ContentScale.Crop,
+                        onError = { avatarLoadFailed = true },
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(CircleShape)
                     )
                 }
             }

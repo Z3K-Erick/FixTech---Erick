@@ -39,6 +39,12 @@ interface FixTechApiService {
     @GET("api/users/{id}")
     suspend fun getUserById(@Path("id") id: String): UserDto
 
+    @PUT("api/users/{id}")
+    suspend fun updateUser(
+        @Path("id") id: String,
+        @Body user: UserDto
+    ): UserDto
+
     @DELETE("api/users/{id}")
     suspend fun deleteUser(@Path("id") id: String): Response<Unit>
 

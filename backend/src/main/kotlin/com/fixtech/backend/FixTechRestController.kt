@@ -34,7 +34,8 @@ data class UserDto(
     val fullName: String = "",
     val email: String = "",
     val role: String = "USER",
-    val workshopCode: String = ""
+    val workshopCode: String = "",
+    val profileImageUrl: String = ""
 )
 
 data class LoginRequestDto(
@@ -779,13 +780,60 @@ class FixTechRestController(
 
     @GetMapping("/users/{id}")
     fun getUserById(@PathVariable id: String): ResponseEntity<UserDto> {
-        val user = usersById[id]
-            ?: usersById.values.find { it.id.equals(id, ignoreCase = true) }
+        val cleanId = id.trim()
+        val user = usersById[cleanId]
+            ?: usersById.values.find { it.id.equals(cleanId, ignoreCase = true) }
         return if (user != null) {
             ResponseEntity.ok(user)
         } else {
             ResponseEntity.notFound().build()
         }
+    }
+
+    @PutMapping("/users/{id}")
+    fun updateUser(
+        @PathVariable id: String,
+        @RequestBody request: UserDto
+    ): ResponseEntity<UserDto> {
+        val cleanId = id.trim()
+        if (cleanId.isBlank()) {
+            return ResponseEntity.badRequest().build()
+        }
+
+        val normalizedPhotoUrl = normalizeStoredImageUrl(request.profileImageUrl)
+        val existingEntry = usersById.entries.firstOrNull { it.key.equals(cleanId, ignoreCase = true) }
+        val updatedUser = if (existingEntry != null) {
+            val existing = existingEntry.value
+            existing.copy(
+                fullName = request.fullName.trim().ifBlank { existing.fullName },
+                email = request.email.trim().lowercase().ifBlank { existing.email },
+                profileImageUrl = normalizedPhotoUrl
+            )
+        } else {
+            UserDto(
+                id = cleanId,
+                fullName = request.fullName.trim(),
+                email = request.email.trim().lowercase(),
+                role = normalizeRole(request.role),
+                workshopCode = request.workshopCode.trim(),
+                profileImageUrl = normalizedPhotoUrl
+            )
+        }
+
+        val targetId = existingEntry?.key ?: updatedUser.id
+        usersById[targetId] = updatedUser
+
+        usersByKey.entries.forEach { (key, account) ->
+            if (account.user.id.equals(targetId, ignoreCase = true) ||
+                (updatedUser.email.isNotBlank() &&
+                    account.user.email.equals(updatedUser.email, ignoreCase = true) &&
+                    account.user.role.equals(updatedUser.role, ignoreCase = true))
+            ) {
+                usersByKey[key] = account.copy(user = updatedUser)
+            }
+        }
+
+        return ResponseEntity.ok(updatedUser)
     }
 
     @DeleteMapping("/users/{id}")

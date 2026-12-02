@@ -10,6 +10,8 @@ import com.fixtech.domain.repository.AuthRepository
 import com.fixtech.domain.repository.DeviceRepository
 import com.fixtech.domain.repository.GuideRepository
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -17,8 +19,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ProfileViewModel(
@@ -33,6 +37,8 @@ class ProfileViewModel(
 
     private val _publicTechProfile = MutableStateFlow(PublicTechProfileState())
     val publicTechProfile: StateFlow<PublicTechProfileState> = _publicTechProfile.asStateFlow()
+
+    private var publicTechLoadJob: Job? = null
 
     init {
         observeRoomStreams()
@@ -168,7 +174,11 @@ class ProfileViewModel(
      */
     fun loadPublicTechProfile(technicianId: String) {
         val targetId = technicianId.trim()
-        if (targetId.isBlank()) return
+        publicTechLoadJob?.cancel()
+        if (targetId.isBlank()) {
+            _publicTechProfile.value = PublicTechProfileState(isLoading = false)
+            return
+        }
         _publicTechProfile.value = PublicTechProfileState(
             technicianId = targetId,
             fullName = "",
@@ -177,38 +187,80 @@ class ProfileViewModel(
             certificates = emptyList(),
             isLoading = true
         )
-        viewModelScope.launch {
+        publicTechLoadJob = viewModelScope.launch {
             try {
-                val remoteOrLocalUser = authRepository.getUserById(targetId)
-                val remoteOrLocalCertificates = authRepository.refreshCertificatesForTech(targetId)
-                _publicTechProfile.value = PublicTechProfileState(
-                    technicianId = targetId,
-                    fullName = remoteOrLocalUser?.fullName.orEmpty(),
-                    email = remoteOrLocalUser?.email.orEmpty(),
-                    avatarUri = remoteOrLocalUser?.avatarUri,
-                    certificates = remoteOrLocalCertificates,
-                    isLoading = false
-                )
+                supervisorScope {
+                    val userDeferred = async {
+                        runCatching { authRepository.getUserById(targetId) }.getOrNull()
+                    }
+                    val certificatesDeferred = async {
+                        runCatching { authRepository.refreshCertificatesForTech(targetId) }
+                            .getOrDefault(emptyList())
+                    }
+                    val devicesDeferred = async {
+                        runCatching { deviceRepository.refreshFromRemote() }
+                    }
+                    val guidesDeferred = async {
+                        runCatching { guideRepository.refreshFromRemote() }
+                    }
+
+                    val remoteOrLocalUser = userDeferred.await()
+                    val remoteOrLocalCertificates = certificatesDeferred.await()
+                    devicesDeferred.await()
+                    guidesDeferred.await()
+
+                    _publicTechProfile.value = PublicTechProfileState(
+                        technicianId = targetId,
+                        fullName = remoteOrLocalUser?.fullName.orEmpty(),
+                        email = remoteOrLocalUser?.email.orEmpty(),
+                        avatarUri = remoteOrLocalUser?.avatarUri?.trim()?.takeIf { it.isNotBlank() },
+                        certificates = remoteOrLocalCertificates,
+                        isLoading = false
+                    )
+                }
             } catch (_: Exception) {
-                _publicTechProfile.update { it.copy(isLoading = false) }
+                _publicTechProfile.update {
+                    if (it.technicianId == targetId) it.copy(isLoading = false) else it
+                }
+            } finally {
+                _publicTechProfile.update {
+                    if (it.technicianId == targetId) it.copy(isLoading = false) else it
+                }
             }
         }
     }
 
     fun observeCertificatesForTech(technicianId: String): Flow<List<Certificate>> {
-        val resolvedId = technicianId.ifBlank { Constants.DEFAULT_TECH_ID }
+        val resolvedId = technicianId.trim()
+        if (resolvedId.isBlank()) return flowOf(emptyList())
         return authRepository.observeCertificatesForTech(resolvedId)
     }
 
     fun updateUserAvatar(avatarUri: String) {
+        if (_uiState.value.isUploadingAvatar) return
         viewModelScope.launch {
-            authRepository.updateUserAvatar(avatarUri)
+            _uiState.update { it.copy(isUploadingAvatar = true, errorMessage = null) }
+            try {
+                authRepository.updateUserAvatar(avatarUri)
+            } catch (_: Exception) {
+                _uiState.update { it.copy(errorMessage = "No se pudo actualizar la foto de perfil") }
+            } finally {
+                _uiState.update { it.copy(isUploadingAvatar = false) }
+            }
         }
     }
 
     fun updateTechAvatar(avatarUri: String) {
+        if (_uiState.value.isUploadingAvatar) return
         viewModelScope.launch {
-            authRepository.updateTechAvatar(avatarUri)
+            _uiState.update { it.copy(isUploadingAvatar = true, errorMessage = null) }
+            try {
+                authRepository.updateTechAvatar(avatarUri)
+            } catch (_: Exception) {
+                _uiState.update { it.copy(errorMessage = "No se pudo actualizar la foto de perfil") }
+            } finally {
+                _uiState.update { it.copy(isUploadingAvatar = false) }
+            }
         }
     }
 

@@ -262,35 +262,55 @@ fun UserProfileContent(
         }
 
         // 2) Avatar circular cliqueable (con foto en AsyncImage o inicial del usuario + indicador de cámara)
+        val userAvatarUrl = uiState.userAvatarUri?.trim()?.takeIf { it.isNotBlank() }
+        var userAvatarLoadFailed by remember(userAvatarUrl) { mutableStateOf(false) }
+
         Box(
             modifier = Modifier
                 .size(84.dp)
-                .clickable { launchAvatarPicker() },
+                .clickable(enabled = !uiState.isUploadingAvatar) { launchAvatarPicker() },
             contentAlignment = Alignment.Center
         ) {
-            if (!uiState.userAvatarUri.isNullOrBlank()) {
+            Box(
+                modifier = Modifier
+                    .size(80.dp)
+                    .clip(CircleShape)
+                    .background(PrimaryBlue, shape = CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = uiState.userInitial,
+                    fontSize = 32.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White
+                )
+            }
+
+            if (userAvatarUrl != null && !userAvatarLoadFailed) {
                 AsyncImage(
-                    model = uiState.userAvatarUri,
+                    model = userAvatarUrl,
                     contentDescription = "Foto de perfil de ${uiState.userName}",
                     contentScale = ContentScale.Crop,
+                    onError = { userAvatarLoadFailed = true },
                     modifier = Modifier
                         .size(80.dp)
                         .clip(CircleShape)
                         .border(2.dp, PrimaryBlue, CircleShape)
                 )
-            } else {
+            }
+
+            if (uiState.isUploadingAvatar) {
                 Box(
                     modifier = Modifier
                         .size(80.dp)
                         .clip(CircleShape)
-                        .background(PrimaryBlue, shape = CircleShape),
+                        .background(BackgroundDark.copy(alpha = 0.65f)),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = uiState.userInitial,
-                        fontSize = 32.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
+                    CircularProgressIndicator(
+                        color = PrimaryBlue,
+                        strokeWidth = 2.5.dp,
+                        modifier = Modifier.size(26.dp)
                     )
                 }
             }

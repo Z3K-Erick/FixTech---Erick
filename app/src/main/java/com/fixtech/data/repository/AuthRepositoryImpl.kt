@@ -1,5 +1,6 @@
 package com.fixtech.data.repository
 
+import android.content.Context
 import com.fixtech.core.common.Constants
 import com.fixtech.core.common.Resource
 import com.fixtech.core.common.Result
@@ -17,10 +18,12 @@ import com.fixtech.data.remote.dto.RegisterRequestDto
 import com.fixtech.data.remote.dto.SendCodeRequestDto
 import com.fixtech.data.remote.dto.UserDto
 import com.fixtech.data.remote.dto.VerifyCodeRequestDto
+import com.fixtech.data.remote.dto.toDto
 import com.fixtech.domain.model.Certificate
 import com.fixtech.domain.model.User
 import com.fixtech.domain.repository.AuthRepository
 import com.fixtech.integration.CertificateDocumentHelper
+import com.fixtech.integration.MediaPickerHelper
 import com.google.gson.Gson
 import java.io.File
 import java.io.IOException
@@ -42,7 +45,8 @@ import retrofit2.HttpException
 class AuthRepositoryImpl(
     private val userDao: UserDao,
     private val sessionManager: SessionManager? = null,
-    private val apiService: FixTechApiService? = null
+    private val apiService: FixTechApiService? = null,
+    private val appContext: Context? = null
 ) : AuthRepository {
 
     private val repositoryScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -328,18 +332,23 @@ class AuthRepositoryImpl(
         val email = remoteUser?.email?.ifBlank { fallbackEmail } ?: fallbackEmail
         val name = remoteUser?.fullName?.ifBlank { fallbackName } ?: fallbackName
         val workshopCode = remoteUser?.workshopCode?.ifBlank { fallbackWorkshopCode } ?: fallbackWorkshopCode
+        val remoteAvatarUrl = MediaPickerHelper.toRemoteImageUrlOrEmpty(
+            remoteUser?.profileImageUrl.orEmpty()
+        ).ifBlank { null }
 
         return if (role.equals("TECH", ignoreCase = true)) {
             registerOrUpdateTechLocal(
                 fullName = name,
                 email = email,
                 workshopCode = workshopCode,
-                explicitId = remoteUser?.id
+                explicitId = remoteUser?.id,
+                remoteAvatarUrl = remoteAvatarUrl
             )
         } else {
             registerOrUpdateUserLocal(
                 fullName = name,
-                email = email
+                email = email,
+                remoteAvatarUrl = remoteAvatarUrl
             )
         }
     }
@@ -428,11 +437,20 @@ class AuthRepositoryImpl(
         return user
     }
 
-    private suspend fun registerOrUpdateUserLocal(fullName: String, email: String): User {
-        return registerUserLocal(fullName, email, "")
+    private suspend fun registerOrUpdateUserLocal(
+        fullName: String,
+        email: String,
+        remoteAvatarUrl: String? = null
+    ): User {
+        return registerUserLocal(fullName, email, "", remoteAvatarUrl)
     }
 
-    private suspend fun registerUserLocal(fullName: String, email: String, password: String): User {
+    private suspend fun registerUserLocal(
+        fullName: String,
+        email: String,
+        password: String,
+        remoteAvatarUrl: String? = null
+    ): User {
         val trimmedEmail = email.trim()
         val accountUserId = if (trimmedEmail.isNotEmpty()) {
             "user_${trimmedEmail.lowercase()}"
@@ -448,7 +466,7 @@ class AuthRepositoryImpl(
                 ?: trimmedEmail.substringBefore("@").replaceFirstChar { it.uppercase() }.ifEmpty { "Usuario" }
         }
         val notifEnabled = existing?.notificationsEnabled ?: true
-        val avatarUri = existing?.avatarUri
+        val avatarUri = remoteAvatarUrl ?: existing?.avatarUri
 
         val user = User(
             id = resolvedId,
@@ -473,7 +491,12 @@ class AuthRepositoryImpl(
 
         _currentUser.value = user
         _currentUserId.value = resolvedId
-        sessionManager?.saveSession(userId = resolvedId, name = trimmedName, role = "USER")
+        sessionManager?.saveSession(
+            userId = resolvedId,
+            name = trimmedName,
+            role = "USER",
+            avatarUrl = avatarUri
+        )
         return user
     }
 
@@ -516,9 +539,10 @@ class AuthRepositoryImpl(
         fullName: String,
         email: String,
         workshopCode: String,
-        explicitId: String? = null
+        explicitId: String? = null,
+        remoteAvatarUrl: String? = null
     ): User {
-        return registerTechLocal(fullName, email, workshopCode, "", explicitId)
+        return registerTechLocal(fullName, email, workshopCode, "", explicitId, remoteAvatarUrl)
     }
 
     private suspend fun registerTechLocal(
@@ -526,7 +550,8 @@ class AuthRepositoryImpl(
         email: String,
         workshopCode: String,
         password: String,
-        explicitId: String? = null
+        explicitId: String? = null,
+        remoteAvatarUrl: String? = null
     ): User {
         val trimmedEmail = email.trim()
         val techAccountId = resolveTechId(trimmedEmail, explicitId)
@@ -538,7 +563,7 @@ class AuthRepositoryImpl(
                 ?: trimmedEmail.substringBefore("@").replaceFirstChar { it.uppercase() }.ifEmpty { Constants.DEFAULT_TECH_NAME }
         }
 
-        val resolvedAvatar = existingTech?.avatarUri
+        val resolvedAvatar = remoteAvatarUrl ?: existingTech?.avatarUri
 
         val tech = User(
             id = techAccountId,
@@ -555,12 +580,14 @@ class AuthRepositoryImpl(
         sessionManager?.saveSession(
             userId = techAccountId,
             name = trimmedName,
-            role = "TECH"
+            role = "TECH",
+            avatarUrl = resolvedAvatar
         )
         return tech
     }
 
     override suspend fun restoreSession(userId: String, name: String, role: String) {
+        val sessionAvatar = sessionManager?.sessionFlow?.firstOrNull()?.avatarUrl?.trim()?.takeIf { it.isNotBlank() }
         if (role.equals("TECH", ignoreCase = true)) {
             val existingTech = userDao.getUserById(userId)
                 ?: userDao.getUserByEmailAndRole(userId.removePrefix("tech_"), "TECH")
@@ -571,6 +598,7 @@ class AuthRepositoryImpl(
                 ?: name.ifBlank { Constants.DEFAULT_TECH_NAME }
             val resolvedEmail = existingTech?.email?.takeIf { it.isNotBlank() }
                 ?: userId.removePrefix("tech_").ifBlank { "carlos@fixtech.com" }
+            val resolvedAvatar = existingTech?.avatarUri?.takeIf { it.isNotBlank() } ?: sessionAvatar
 
             val tech = User(
                 id = resolvedId,
@@ -579,10 +607,23 @@ class AuthRepositoryImpl(
                 role = "TECH",
                 workshopCode = existingTech?.workshopCode.orEmpty(),
                 notificationsEnabled = existingTech?.notificationsEnabled ?: true,
-                avatarUri = existingTech?.avatarUri
+                avatarUri = resolvedAvatar
             )
             userDao.upsertUser(tech.toEntity())
             _currentTech.value = tech
+
+            // Sincronizar foto/datos remotos en segundo plano sin bloquear el arranque
+            repositoryScope.launch {
+                val remoteTech = getUserById(resolvedId)
+                if (remoteTech != null && !remoteTech.avatarUri.isNullOrBlank()) {
+                    val synced = _currentTech.value.copy(
+                        fullName = remoteTech.fullName.ifBlank { _currentTech.value.fullName },
+                        avatarUri = remoteTech.avatarUri
+                    )
+                    _currentTech.value = synced
+                    sessionManager?.updateAvatarUrl(remoteTech.avatarUri)
+                }
+            }
         } else {
             val existingUser = userDao.getUserById(userId)
                 ?: userDao.getUserByEmailAndRole(userId.removePrefix("user_"), "USER")
@@ -593,6 +634,7 @@ class AuthRepositoryImpl(
                 ?: name.ifBlank { "Usuario" }
             val resolvedEmail = existingUser?.email?.takeIf { it.isNotBlank() }
                 ?: userId.removePrefix("user_")
+            val resolvedAvatar = existingUser?.avatarUri?.takeIf { it.isNotBlank() } ?: sessionAvatar
 
             val user = User(
                 id = resolvedId,
@@ -600,11 +642,23 @@ class AuthRepositoryImpl(
                 email = resolvedEmail,
                 role = "USER",
                 notificationsEnabled = existingUser?.notificationsEnabled ?: true,
-                avatarUri = existingUser?.avatarUri
+                avatarUri = resolvedAvatar
             )
             userDao.upsertUser(user.toEntity())
             _currentUser.value = user
             _currentUserId.value = resolvedId
+
+            repositoryScope.launch {
+                val remoteUser = getUserById(resolvedId)
+                if (remoteUser != null && !remoteUser.avatarUri.isNullOrBlank()) {
+                    val synced = _currentUser.value.copy(
+                        fullName = remoteUser.fullName.ifBlank { _currentUser.value.fullName },
+                        avatarUri = remoteUser.avatarUri
+                    )
+                    _currentUser.value = synced
+                    sessionManager?.updateAvatarUrl(remoteUser.avatarUri)
+                }
+            }
         }
     }
 
@@ -612,16 +666,33 @@ class AuthRepositoryImpl(
         val cleanId = userId.trim()
         if (cleanId.isBlank()) return@withContext null
 
-        val localExisting = userDao.getUserById(cleanId)
+        val localExisting = try {
+            userDao.getUserById(cleanId)
+        } catch (_: Exception) {
+            null
+        }
+
         val api = apiService
         if (api != null) {
             try {
                 val remoteUser = api.getUserById(cleanId)
-                val mergedEntity = remoteUser.toEntity(
+                val normalizedRemoteAvatar = MediaPickerHelper.toRemoteImageUrlOrEmpty(
+                    remoteUser.profileImageUrl
+                ).ifBlank { null }
+                val resolvedAvatar = normalizedRemoteAvatar ?: localExisting?.avatarUri
+                val resolvedId = remoteUser.id.trim().ifBlank { cleanId }
+                val mergedEntity = remoteUser.copy(
+                    id = resolvedId,
+                    profileImageUrl = resolvedAvatar.orEmpty()
+                ).toEntity(
                     notificationsEnabled = localExisting?.notificationsEnabled ?: true,
-                    avatarUri = localExisting?.avatarUri
+                    avatarUri = resolvedAvatar
                 )
-                userDao.upsertUser(mergedEntity)
+                try {
+                    userDao.upsertUser(mergedEntity)
+                } catch (_: Exception) {
+                    // No depender de Room si falla la caché local
+                }
                 return@withContext mergedEntity.toDomain()
             } catch (_: Exception) {
                 // Fallback a Room si el servidor no responde o el usuario es solo local
@@ -646,24 +717,64 @@ class AuthRepositoryImpl(
         userDao.updateNotifications(updated.id, enabled)
     }
 
+    private suspend fun uploadAndSyncAvatarWithServer(user: User, rawAvatarUri: String?): String? {
+        val trimmedUri = rawAvatarUri?.trim().orEmpty()
+        if (trimmedUri.isBlank()) return null
+
+        val uploadedUrl = MediaPickerHelper.uploadImageIfNeeded(
+            context = appContext,
+            imageUri = trimmedUri,
+            apiService = apiService
+        )
+        val remoteUrl = MediaPickerHelper.toRemoteImageUrlOrEmpty(uploadedUrl)
+        val finalUrl = remoteUrl.ifBlank { trimmedUri }
+
+        val api = apiService
+        val targetId = user.id.trim()
+        if (api != null && targetId.isNotBlank() && remoteUrl.isNotBlank()) {
+            try {
+                val syncedUser = api.updateUser(
+                    id = targetId,
+                    user = user.copy(avatarUri = remoteUrl).toDto()
+                )
+                val serverUrl = MediaPickerHelper.toRemoteImageUrlOrEmpty(syncedUser.profileImageUrl)
+                if (serverUrl.isNotBlank()) {
+                    return serverUrl
+                }
+            } catch (_: Exception) {
+                // Mantiene la URL remota ya subida o fallback local
+            }
+        }
+
+        return finalUrl
+    }
+
     override suspend fun updateUserAvatar(avatarUri: String?) {
-        val current = _currentUser.value
-        val updated = current.copy(avatarUri = avatarUri)
-        _currentUser.value = updated
-        userDao.upsertUser(updated.toEntity())
-        userDao.updateUserAvatar(current.id, avatarUri)
-        userDao.updateUserAvatar(Constants.DEFAULT_USER_ID, avatarUri)
-        if (current.email.isNotBlank()) {
-            userDao.updateUserAvatar("user_${current.email.trim().lowercase()}", avatarUri)
+        withContext(Dispatchers.IO) {
+            val current = _currentUser.value
+            val finalAvatarUrl = uploadAndSyncAvatarWithServer(current, avatarUri)
+            val updated = current.copy(avatarUri = finalAvatarUrl)
+            _currentUser.value = updated
+            userDao.upsertUser(updated.toEntity())
+            userDao.updateUserAvatar(current.id, finalAvatarUrl)
+            userDao.updateUserAvatar(Constants.DEFAULT_USER_ID, finalAvatarUrl)
+            if (current.email.isNotBlank()) {
+                userDao.updateUserAvatar("user_${current.email.trim().lowercase()}", finalAvatarUrl)
+            }
+            sessionManager?.updateAvatarUrl(finalAvatarUrl)
         }
     }
 
     override suspend fun updateTechAvatar(avatarUri: String?) {
-        val current = _currentTech.value
-        val updated = current.copy(avatarUri = avatarUri)
-        _currentTech.value = updated
-        userDao.upsertUser(updated.toEntity())
-        userDao.updateUserAvatar(current.id, avatarUri)
+        withContext(Dispatchers.IO) {
+            val current = _currentTech.value
+            val finalAvatarUrl = uploadAndSyncAvatarWithServer(current, avatarUri)
+            val updated = current.copy(avatarUri = finalAvatarUrl)
+            _currentTech.value = updated
+            userDao.upsertUser(updated.toEntity())
+            userDao.updateUserAvatar(current.id, finalAvatarUrl)
+            sessionManager?.updateAvatarUrl(finalAvatarUrl)
+        }
     }
 
     override suspend fun addCertificate(

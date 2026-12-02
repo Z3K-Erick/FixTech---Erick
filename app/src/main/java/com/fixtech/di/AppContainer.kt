@@ -71,7 +71,8 @@ class AppContainer(context: Context) {
         AuthRepositoryImpl(
             userDao = database.userDao(),
             sessionManager = sessionManager,
-            apiService = apiService
+            apiService = apiService,
+            appContext = appContext
         )
     }
 

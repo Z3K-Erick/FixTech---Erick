@@ -10,7 +10,8 @@ data class UserDto(
     val fullName: String = "",
     val email: String = "",
     val role: String = "USER",
-    val workshopCode: String = ""
+    val workshopCode: String = "",
+    val profileImageUrl: String = ""
 ) {
     fun toDomain(
         notificationsEnabled: Boolean = true,
@@ -22,7 +23,7 @@ data class UserDto(
         role = role,
         workshopCode = workshopCode,
         notificationsEnabled = notificationsEnabled,
-        avatarUri = avatarUri
+        avatarUri = profileImageUrl.trim().takeIf { it.isNotBlank() } ?: avatarUri
     )
 
     fun toEntity(
@@ -35,7 +36,7 @@ data class UserDto(
         role = role,
         workshopCode = workshopCode,
         notificationsEnabled = notificationsEnabled,
-        avatarUri = avatarUri
+        avatarUri = profileImageUrl.trim().takeIf { it.isNotBlank() } ?: avatarUri
     )
 }
 
@@ -44,7 +45,8 @@ fun User.toDto(): UserDto = UserDto(
     fullName = fullName,
     email = email,
     role = role,
-    workshopCode = workshopCode
+    workshopCode = workshopCode,
+    profileImageUrl = avatarUri.orEmpty()
 )
 
 data class LoginRequestDto(

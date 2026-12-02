@@ -243,7 +243,10 @@ fun AppNavGraph() {
                         navController.navigate(Routes.GuideDetail.createRoute(guideId))
                     },
                     onViewTechProfile = { techId ->
-                        navController.navigate(Routes.PublicTechProfile.createRoute(techId))
+                        val safeTechId = techId.trim()
+                        if (safeTechId.isNotBlank()) {
+                            navController.navigate(Routes.PublicTechProfile.createRoute(safeTechId))
+                        }
                     }
                 )
             }
@@ -253,7 +256,7 @@ fun AppNavGraph() {
                 arguments = listOf(navArgument(Routes.PublicTechProfile.ARG_TECH_ID) { type = NavType.StringType })
             ) { backStackEntry ->
                 val rawTechId = backStackEntry.arguments?.getString(Routes.PublicTechProfile.ARG_TECH_ID)
-                val techId = rawTechId?.let { Uri.decode(it) }
+                val techId = rawTechId?.let { runCatching { Uri.decode(it) }.getOrDefault(it) }?.trim()
                 PublicTechProfileScreen(
                     techIdArg = techId,
                     homeViewModel = homeViewModel,
@@ -316,7 +319,10 @@ fun AppNavGraph() {
                         navController.navigate(Routes.RepairStep.createRoute(selectedGuideId))
                     },
                     onViewTechProfile = { techId ->
-                        navController.navigate(Routes.PublicTechProfile.createRoute(techId))
+                        val safeTechId = techId.trim()
+                        if (safeTechId.isNotBlank()) {
+                            navController.navigate(Routes.PublicTechProfile.createRoute(safeTechId))
+                        }
                     }
                 )
             }
@@ -335,7 +341,10 @@ fun AppNavGraph() {
                         navController.navigate(Routes.RepairStep.createRoute(selectedGuideId))
                     },
                     onViewTechProfile = { techId ->
-                        navController.navigate(Routes.PublicTechProfile.createRoute(techId))
+                        val safeTechId = techId.trim()
+                        if (safeTechId.isNotBlank()) {
+                            navController.navigate(Routes.PublicTechProfile.createRoute(safeTechId))
+                        }
                     }
                 )
             }
