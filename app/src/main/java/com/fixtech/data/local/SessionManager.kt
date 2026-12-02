@@ -7,9 +7,11 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.fixtech.integration.BiometricAuthHelper
 import java.io.IOException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
 
 private val Context.sessionDataStore: DataStore<Preferences> by preferencesDataStore(
@@ -35,6 +37,10 @@ class SessionManager(context: Context) {
         val LOGGED_IN_USER_NAME = stringPreferencesKey("LOGGED_IN_USER_NAME")
         val USER_ROLE = stringPreferencesKey("USER_ROLE")
         val USER_AVATAR_URL = stringPreferencesKey("USER_AVATAR_URL")
+        val BIOMETRIC_USER_EMAIL = stringPreferencesKey("BIOMETRIC_USER_EMAIL")
+        val BIOMETRIC_TECH_EMAIL = stringPreferencesKey("BIOMETRIC_TECH_EMAIL")
+        val BIOMETRIC_USER_ID = stringPreferencesKey("BIOMETRIC_USER_ID")
+        val BIOMETRIC_TECH_ID = stringPreferencesKey("BIOMETRIC_TECH_ID")
     }
 
     val sessionFlow: Flow<SessionState> = appContext.sessionDataStore.data
@@ -97,6 +103,68 @@ class SessionManager(context: Context) {
             preferences.remove(LOGGED_IN_USER_NAME)
             preferences.remove(USER_ROLE)
             preferences.remove(USER_AVATAR_URL)
+        }
+    }
+
+    suspend fun saveBiometricAccount(userId: String, email: String, isTech: Boolean) {
+        val cleanId = userId.trim()
+        val cleanEmail = email.trim().lowercase()
+        appContext.sessionDataStore.edit { preferences ->
+            if (isTech) {
+                if (cleanId.isNotBlank()) preferences[BIOMETRIC_TECH_ID] = cleanId
+                if (cleanEmail.isNotBlank()) preferences[BIOMETRIC_TECH_EMAIL] = cleanEmail
+            } else {
+                if (cleanId.isNotBlank()) preferences[BIOMETRIC_USER_ID] = cleanId
+                if (cleanEmail.isNotBlank()) preferences[BIOMETRIC_USER_EMAIL] = cleanEmail
+            }
+        }
+    }
+
+    /**
+     * Desactiva la huella digital y borra por completo las credenciales biométricas almacenadas.
+     * Si [isTech] es null, limpia tanto el rol de usuario normal como el de técnico.
+     */
+    suspend fun clearBiometricCredentials(isTech: Boolean? = null) {
+        BiometricAuthHelper.clearBiometricCredentials(appContext, isTech)
+        appContext.sessionDataStore.edit { preferences ->
+            when (isTech) {
+                true -> {
+                    preferences.remove(BIOMETRIC_TECH_ID)
+                    preferences.remove(BIOMETRIC_TECH_EMAIL)
+                }
+                false -> {
+                    preferences.remove(BIOMETRIC_USER_ID)
+                    preferences.remove(BIOMETRIC_USER_EMAIL)
+                }
+                null -> {
+                    preferences.remove(BIOMETRIC_USER_ID)
+                    preferences.remove(BIOMETRIC_USER_EMAIL)
+                    preferences.remove(BIOMETRIC_TECH_ID)
+                    preferences.remove(BIOMETRIC_TECH_EMAIL)
+                }
+            }
+        }
+    }
+
+    /**
+     * Limpia las credenciales biométricas si corresponden al correo indicado (o si no hay correo
+     * registrado para ese rol pero la huella estaba activa).
+     */
+    suspend fun clearBiometricCredentialsForEmail(email: String, isTech: Boolean) {
+        val normalized = email.trim().lowercase()
+        if (normalized.isBlank()) return
+        val prefs = appContext.sessionDataStore.data
+            .catch { exception ->
+                if (exception is IOException) emit(emptyPreferences()) else throw exception
+            }
+            .firstOrNull()
+        val storedEmail = if (isTech) {
+            prefs?.get(BIOMETRIC_TECH_EMAIL).orEmpty()
+        } else {
+            prefs?.get(BIOMETRIC_USER_EMAIL).orEmpty()
+        }
+        if (storedEmail.isBlank() || storedEmail.equals(normalized, ignoreCase = true)) {
+            clearBiometricCredentials(isTech = isTech)
         }
     }
 }

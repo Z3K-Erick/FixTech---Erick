@@ -6,11 +6,13 @@ import com.fixtech.data.remote.dto.CertificateDto
 import com.fixtech.data.remote.dto.DeviceDto
 import com.fixtech.data.remote.dto.FileUploadRequestDto
 import com.fixtech.data.remote.dto.FileUploadResponseDto
+import com.fixtech.data.remote.dto.ForgotPasswordRequestDto
 import com.fixtech.data.remote.dto.GuideDto
 import com.fixtech.data.remote.dto.ImageUploadRequestDto
 import com.fixtech.data.remote.dto.ImageUploadResponseDto
 import com.fixtech.data.remote.dto.LoginRequestDto
 import com.fixtech.data.remote.dto.RegisterRequestDto
+import com.fixtech.data.remote.dto.ResetPasswordRequestDto
 import com.fixtech.data.remote.dto.SendCodeRequestDto
 import com.fixtech.data.remote.dto.UserDto
 import com.fixtech.data.remote.dto.VerifyCodeRequestDto
@@ -35,6 +37,12 @@ interface FixTechApiService {
 
     @POST("api/auth/register")
     suspend fun register(@Body request: RegisterRequestDto): AuthResponseDto
+
+    @POST("api/auth/forgot-password")
+    suspend fun forgotPassword(@Body request: ForgotPasswordRequestDto): ApiMessageResponseDto
+
+    @POST("api/auth/reset-password")
+    suspend fun resetPassword(@Body request: ResetPasswordRequestDto): ApiMessageResponseDto
 
     @GET("api/users/{id}")
     suspend fun getUserById(@Path("id") id: String): UserDto

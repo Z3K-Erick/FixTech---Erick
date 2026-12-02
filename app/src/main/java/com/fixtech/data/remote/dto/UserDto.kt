@@ -64,6 +64,18 @@ data class VerifyCodeRequestDto(
     val code: String
 )
 
+data class ForgotPasswordRequestDto(
+    val email: String,
+    val role: String = "USER"
+)
+
+data class ResetPasswordRequestDto(
+    val email: String,
+    val role: String = "USER",
+    val code: String,
+    val newPassword: String
+)
+
 data class RegisterRequestDto(
     val name: String,
     val email: String,

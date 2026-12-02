@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.fixtech.core.ui.theme.BackgroundDark
 import com.fixtech.core.ui.theme.BorderDark
 import com.fixtech.core.ui.theme.DangerRed
@@ -211,7 +212,10 @@ fun PublicTechProfileScreen(
                 )
                 if (techAvatarUri != null && !avatarLoadFailed) {
                     AsyncImage(
-                        model = techAvatarUri,
+                        model = ImageRequest.Builder(context)
+                            .data(techAvatarUri)
+                            .crossfade(true)
+                            .build(),
                         contentDescription = "Foto de perfil de $techName",
                         contentScale = ContentScale.Crop,
                         onError = { avatarLoadFailed = true },

@@ -163,7 +163,13 @@ fun TechProfileScreen(
             TechProfileContent(
                 uiState = uiState,
                 onToggleNotifications = profileViewModel::toggleTechNotifications,
-                onUpdateAvatar = profileViewModel::updateTechAvatar,
+                onUpdateAvatar = { uriString, onSuccess, onError ->
+                    profileViewModel.updateTechAvatar(
+                        avatarUri = uriString,
+                        onSuccess = onSuccess,
+                        onError = onError
+                    )
+                },
                 onUploadCertificate = profileViewModel::uploadCertificate,
                 onAddCertificate = { title, institution, fileName, localFilePath, mimeType, onSuccess ->
                     profileViewModel.addTechCertificate(
@@ -195,7 +201,7 @@ fun TechProfileScreen(
 fun TechProfileContent(
     uiState: ProfileUiState,
     onToggleNotifications: (Boolean) -> Unit,
-    onUpdateAvatar: (String) -> Unit = {},
+    onUpdateAvatar: (String, onSuccess: () -> Unit, onError: (String) -> Unit) -> Unit = { _, _, _ -> },
     onUploadCertificate: (String) -> Unit = {},
     onAddCertificate: (
         title: String,
@@ -297,8 +303,15 @@ fun TechProfileContent(
             Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
         }
     ) { _, uriString ->
-        onUpdateAvatar(uriString)
-        Toast.makeText(context, "Foto de perfil actualizada", Toast.LENGTH_SHORT).show()
+        onUpdateAvatar(
+            uriString,
+            {
+                Toast.makeText(context, "Foto de perfil actualizada", Toast.LENGTH_SHORT).show()
+            },
+            { errorMsg ->
+                Toast.makeText(context, errorMsg, Toast.LENGTH_LONG).show()
+            }
+        )
     }
 
     // Diálogo de confirmación antes de borrar un certificado

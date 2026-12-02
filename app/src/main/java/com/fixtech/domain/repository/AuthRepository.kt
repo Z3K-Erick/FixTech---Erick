@@ -1,5 +1,6 @@
 package com.fixtech.domain.repository
 
+import com.fixtech.core.common.Resource
 import com.fixtech.core.common.Result
 import com.fixtech.data.remote.dto.ApiMessageResponseDto
 import com.fixtech.domain.model.Certificate
@@ -24,6 +25,17 @@ interface AuthRepository {
     ): Result<User>
     suspend fun sendVerificationCode(email: String): Result<ApiMessageResponseDto>
     suspend fun verifyVerificationCode(email: String, code: String): Result<ApiMessageResponseDto>
+    suspend fun requestPasswordReset(email: String, role: String = "USER"): Result<ApiMessageResponseDto> =
+        Resource.Error("Servicio de recuperación no disponible")
+    suspend fun resetPassword(
+        email: String,
+        role: String = "USER",
+        code: String,
+        newPassword: String
+    ): Result<ApiMessageResponseDto> =
+        Resource.Error("Servicio de recuperación no disponible")
+    suspend fun verifyAccountExists(userId: String): Result<User> =
+        Resource.Error("Cuenta no encontrada")
     suspend fun loginUser(email: String, password: String): User
     suspend fun registerUser(fullName: String, email: String, password: String): User
     suspend fun loginTech(email: String, password: String): User

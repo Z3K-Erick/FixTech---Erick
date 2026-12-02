@@ -9,6 +9,7 @@ import com.fixtech.domain.model.Certificate
 import com.fixtech.domain.repository.AuthRepository
 import com.fixtech.domain.repository.DeviceRepository
 import com.fixtech.domain.repository.GuideRepository
+import com.fixtech.integration.MediaPickerHelper
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -205,18 +206,36 @@ class ProfileViewModel(
                     }
 
                     val remoteOrLocalUser = userDeferred.await()
+                    val remoteAvatarUrl = MediaPickerHelper.toRemoteImageUrlOrEmpty(
+                        remoteOrLocalUser?.avatarUri.orEmpty()
+                    ).ifBlank { null }
+
+                    _publicTechProfile.update { current ->
+                        if (current.technicianId == targetId) {
+                            current.copy(
+                                fullName = remoteOrLocalUser?.fullName.orEmpty(),
+                                email = remoteOrLocalUser?.email.orEmpty(),
+                                avatarUri = remoteAvatarUrl
+                            )
+                        } else {
+                            current
+                        }
+                    }
+
                     val remoteOrLocalCertificates = certificatesDeferred.await()
+                    _publicTechProfile.update { current ->
+                        if (current.technicianId == targetId) {
+                            current.copy(
+                                certificates = remoteOrLocalCertificates,
+                                isLoading = false
+                            )
+                        } else {
+                            current
+                        }
+                    }
+
                     devicesDeferred.await()
                     guidesDeferred.await()
-
-                    _publicTechProfile.value = PublicTechProfileState(
-                        technicianId = targetId,
-                        fullName = remoteOrLocalUser?.fullName.orEmpty(),
-                        email = remoteOrLocalUser?.email.orEmpty(),
-                        avatarUri = remoteOrLocalUser?.avatarUri?.trim()?.takeIf { it.isNotBlank() },
-                        certificates = remoteOrLocalCertificates,
-                        isLoading = false
-                    )
                 }
             } catch (_: Exception) {
                 _publicTechProfile.update {
@@ -236,28 +255,44 @@ class ProfileViewModel(
         return authRepository.observeCertificatesForTech(resolvedId)
     }
 
-    fun updateUserAvatar(avatarUri: String) {
+    fun updateUserAvatar(
+        avatarUri: String,
+        onSuccess: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
         if (_uiState.value.isUploadingAvatar) return
         viewModelScope.launch {
             _uiState.update { it.copy(isUploadingAvatar = true, errorMessage = null) }
             try {
                 authRepository.updateUserAvatar(avatarUri)
-            } catch (_: Exception) {
-                _uiState.update { it.copy(errorMessage = "No se pudo actualizar la foto de perfil") }
+                onSuccess()
+            } catch (e: Exception) {
+                val msg = e.message?.takeIf { it.isNotBlank() }
+                    ?: "No se pudo actualizar la foto de perfil"
+                _uiState.update { it.copy(errorMessage = msg) }
+                onError(msg)
             } finally {
                 _uiState.update { it.copy(isUploadingAvatar = false) }
             }
         }
     }
 
-    fun updateTechAvatar(avatarUri: String) {
+    fun updateTechAvatar(
+        avatarUri: String,
+        onSuccess: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
         if (_uiState.value.isUploadingAvatar) return
         viewModelScope.launch {
             _uiState.update { it.copy(isUploadingAvatar = true, errorMessage = null) }
             try {
                 authRepository.updateTechAvatar(avatarUri)
-            } catch (_: Exception) {
-                _uiState.update { it.copy(errorMessage = "No se pudo actualizar la foto de perfil") }
+                onSuccess()
+            } catch (e: Exception) {
+                val msg = e.message?.takeIf { it.isNotBlank() }
+                    ?: "No se pudo actualizar la foto de perfil"
+                _uiState.update { it.copy(errorMessage = msg) }
+                onError(msg)
             } finally {
                 _uiState.update { it.copy(isUploadingAvatar = false) }
             }
@@ -356,6 +391,8 @@ class ProfileViewModel(
             }
             when (val result = authRepository.deleteAccount(targetId)) {
                 is Resource.Success -> {
+                    sessionManager?.clearBiometricCredentials()
+                    sessionManager?.clearSession()
                     _uiState.update { it.copy(isDeletingAccount = false, errorMessage = null) }
                     onSuccess()
                 }

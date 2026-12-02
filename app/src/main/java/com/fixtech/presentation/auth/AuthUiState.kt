@@ -36,6 +36,20 @@ data class AuthUiState(
     val verificationInfoMessage: String? = null,
     val pendingNotificationCode: String? = null,
 
+    // Recuperación de contraseña (2 pasos: correo -> código + nueva contraseña)
+    val showForgotPasswordDialog: Boolean = false,
+    val forgotPasswordStep: Int = 1,
+    val forgotPasswordRole: String = "USER",
+    val forgotPasswordEmail: String = "",
+    val forgotPasswordCode: String = "",
+    val forgotPasswordNewPassword: String = "",
+    val forgotPasswordConfirmPassword: String = "",
+    val isForgotPasswordLoading: Boolean = false,
+    val forgotPasswordError: String? = null,
+    val forgotPasswordInfo: String? = null,
+    val pendingResetNotificationCode: String? = null,
+    val passwordResetSuccessMessage: String? = null,
+
     // UI flags obligatorios (Bloque 3)
     val isLoading: Boolean = false,
     val errorMessage: String? = null

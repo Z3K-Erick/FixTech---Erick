@@ -37,17 +37,42 @@ class AuthViewModel(
 
     fun onBiometricLoginSuccess(isTech: Boolean, onSuccess: () -> Unit = {}) {
         viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
             if (isTech) {
                 val currentTech = authRepository.currentTech.value
                 if (currentTech.email.isBlank() || !currentTech.role.equals("TECH", ignoreCase = true)) {
+                    sessionManager?.clearBiometricCredentials(isTech = true)
                     _uiState.update {
-                        it.copy(errorMessage = "Inicia sesión primero con tu cuenta de técnico")
+                        it.copy(
+                            isLoading = false,
+                            errorMessage = "Inicia sesión primero con tu cuenta de técnico"
+                        )
                     }
                     return@launch
                 }
                 val techSessionId = currentTech.id.ifBlank {
                     "tech_${currentTech.email.lowercase()}"
                 }
+                when (val checkResult = authRepository.verifyAccountExists(techSessionId)) {
+                    is Resource.Error -> {
+                        val httpCode = (checkResult.exception as? retrofit2.HttpException)?.code()
+                        val accountMissing = httpCode == 401 || httpCode == 404 ||
+                            checkResult.message.contains("no existe", ignoreCase = true) ||
+                            checkResult.message.contains("eliminada", ignoreCase = true)
+                        if (accountMissing) {
+                            sessionManager?.clearBiometricCredentials(isTech = true)
+                            sessionManager?.clearSession()
+                            _uiState.update {
+                                it.copy(
+                                    isLoading = false,
+                                    errorMessage = "Esta cuenta ya no existe. Inicia sesión con tu correo y contraseña."
+                                )
+                            }
+                            return@launch
+                        }
+                    }
+                    is Resource.Success, is Resource.Loading -> Unit
+                }
                 authRepository.restoreSession(
                     userId = techSessionId,
                     name = currentTech.fullName,
@@ -58,14 +83,39 @@ class AuthViewModel(
                     name = currentTech.fullName,
                     role = "TECH"
                 )
+                _uiState.update { it.copy(isLoading = false, errorMessage = null) }
                 onSuccess()
             } else {
                 val currentUser = authRepository.currentUser.value
                 if (currentUser.email.isBlank() || !currentUser.role.equals("USER", ignoreCase = true)) {
+                    sessionManager?.clearBiometricCredentials(isTech = false)
                     _uiState.update {
-                        it.copy(errorMessage = "Inicia sesión primero con tu correo y contraseña")
+                        it.copy(
+                            isLoading = false,
+                            errorMessage = "Inicia sesión primero con tu correo y contraseña"
+                        )
                     }
                     return@launch
+                }
+                when (val checkResult = authRepository.verifyAccountExists(currentUser.id)) {
+                    is Resource.Error -> {
+                        val httpCode = (checkResult.exception as? retrofit2.HttpException)?.code()
+                        val accountMissing = httpCode == 401 || httpCode == 404 ||
+                            checkResult.message.contains("no existe", ignoreCase = true) ||
+                            checkResult.message.contains("eliminada", ignoreCase = true)
+                        if (accountMissing) {
+                            sessionManager?.clearBiometricCredentials(isTech = false)
+                            sessionManager?.clearSession()
+                            _uiState.update {
+                                it.copy(
+                                    isLoading = false,
+                                    errorMessage = "Esta cuenta ya no existe. Inicia sesión con tu correo y contraseña."
+                                )
+                            }
+                            return@launch
+                        }
+                    }
+                    is Resource.Success, is Resource.Loading -> Unit
                 }
                 authRepository.restoreSession(
                     userId = currentUser.id,
@@ -77,6 +127,7 @@ class AuthViewModel(
                     name = currentUser.fullName,
                     role = "USER"
                 )
+                _uiState.update { it.copy(isLoading = false, errorMessage = null) }
                 onSuccess()
             }
         }
@@ -531,7 +582,221 @@ class AuthViewModel(
         sendVerificationCode(_uiState.value.techRegisterEmail)
     }
 
+    // Recuperación de contraseña (usuario normal y técnico)
+    fun openForgotPasswordDialog(role: String, prefillEmail: String = "") {
+        val normalizedRole = if (role.equals("TECH", ignoreCase = true)) "TECH" else "USER"
+        _uiState.update {
+            it.copy(
+                showForgotPasswordDialog = true,
+                forgotPasswordStep = 1,
+                forgotPasswordRole = normalizedRole,
+                forgotPasswordEmail = prefillEmail.trim(),
+                forgotPasswordCode = "",
+                forgotPasswordNewPassword = "",
+                forgotPasswordConfirmPassword = "",
+                isForgotPasswordLoading = false,
+                forgotPasswordError = null,
+                forgotPasswordInfo = null,
+                pendingResetNotificationCode = null,
+                passwordResetSuccessMessage = null
+            )
+        }
+    }
+
+    fun dismissForgotPasswordDialog() {
+        _uiState.update {
+            it.copy(
+                showForgotPasswordDialog = false,
+                forgotPasswordStep = 1,
+                forgotPasswordCode = "",
+                forgotPasswordNewPassword = "",
+                forgotPasswordConfirmPassword = "",
+                isForgotPasswordLoading = false,
+                forgotPasswordError = null,
+                forgotPasswordInfo = null
+            )
+        }
+    }
+
+    fun onForgotPasswordEmailChanged(email: String) {
+        _uiState.update {
+            it.copy(
+                forgotPasswordEmail = email,
+                forgotPasswordError = null
+            )
+        }
+    }
+
+    fun onForgotPasswordCodeChanged(code: String) {
+        val filtered = code.filter { it.isDigit() }.take(6)
+        _uiState.update {
+            it.copy(
+                forgotPasswordCode = filtered,
+                forgotPasswordError = null
+            )
+        }
+    }
+
+    fun onForgotPasswordNewPasswordChanged(password: String) {
+        _uiState.update {
+            it.copy(
+                forgotPasswordNewPassword = password,
+                forgotPasswordError = null
+            )
+        }
+    }
+
+    fun onForgotPasswordConfirmPasswordChanged(confirmPassword: String) {
+        _uiState.update {
+            it.copy(
+                forgotPasswordConfirmPassword = confirmPassword,
+                forgotPasswordError = null
+            )
+        }
+    }
+
+    fun submitForgotPasswordEmail() {
+        val current = _uiState.value
+        val email = current.forgotPasswordEmail.trim()
+        val role = current.forgotPasswordRole
+
+        if (email.isBlank() || !email.contains("@")) {
+            _uiState.update {
+                it.copy(forgotPasswordError = "Ingresa un correo electrónico válido")
+            }
+            return
+        }
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isForgotPasswordLoading = true,
+                    forgotPasswordError = null,
+                    forgotPasswordInfo = null,
+                    pendingResetNotificationCode = null
+                )
+            }
+            when (val result = authRepository.requestPasswordReset(email, role)) {
+                is Resource.Success -> {
+                    val response = result.data
+                    val fallbackCode = response.fallbackCode?.takeIf { it.isNotBlank() }
+                    _uiState.update {
+                        it.copy(
+                            isForgotPasswordLoading = false,
+                            forgotPasswordStep = 2,
+                            forgotPasswordError = null,
+                            forgotPasswordInfo = response.message.ifBlank {
+                                "Código de recuperación enviado a $email"
+                            },
+                            pendingResetNotificationCode = fallbackCode
+                        )
+                    }
+                }
+                is Resource.Error -> {
+                    _uiState.update {
+                        it.copy(
+                            isForgotPasswordLoading = false,
+                            forgotPasswordError = result.message,
+                            forgotPasswordInfo = null,
+                            pendingResetNotificationCode = null
+                        )
+                    }
+                }
+                is Resource.Loading -> {
+                    _uiState.update { it.copy(isForgotPasswordLoading = true) }
+                }
+            }
+        }
+    }
+
+    fun submitResetPassword() {
+        val current = _uiState.value
+        val email = current.forgotPasswordEmail.trim()
+        val role = current.forgotPasswordRole
+        val code = current.forgotPasswordCode.trim()
+        val newPassword = current.forgotPasswordNewPassword.trim()
+        val confirmPassword = current.forgotPasswordConfirmPassword.trim()
+
+        if (code.length != 6 || !code.all { it.isDigit() }) {
+            _uiState.update {
+                it.copy(forgotPasswordError = "Ingresa el código numérico de 6 dígitos")
+            }
+            return
+        }
+        if (newPassword.length < 4) {
+            _uiState.update {
+                it.copy(forgotPasswordError = "La nueva contraseña debe tener al menos 4 caracteres")
+            }
+            return
+        }
+        if (newPassword != confirmPassword) {
+            _uiState.update {
+                it.copy(forgotPasswordError = "Las contraseñas no coinciden")
+            }
+            return
+        }
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isForgotPasswordLoading = true,
+                    forgotPasswordError = null
+                )
+            }
+            when (val result = authRepository.resetPassword(email, role, code, newPassword)) {
+                is Resource.Success -> {
+                    val isTech = role.equals("TECH", ignoreCase = true)
+                    _uiState.update { state ->
+                        state.copy(
+                            showForgotPasswordDialog = false,
+                            forgotPasswordStep = 1,
+                            forgotPasswordCode = "",
+                            forgotPasswordNewPassword = "",
+                            forgotPasswordConfirmPassword = "",
+                            isForgotPasswordLoading = false,
+                            forgotPasswordError = null,
+                            forgotPasswordInfo = null,
+                            email = if (!isTech) email else state.email,
+                            password = if (!isTech) "" else state.password,
+                            techEmail = if (isTech) email else state.techEmail,
+                            techPassword = if (isTech) "" else state.techPassword,
+                            errorMessage = null,
+                            passwordResetSuccessMessage = result.data.message.ifBlank {
+                                "Contraseña actualizada. Ahora puedes iniciar sesión con tu nueva contraseña."
+                            }
+                        )
+                    }
+                }
+                is Resource.Error -> {
+                    _uiState.update {
+                        it.copy(
+                            isForgotPasswordLoading = false,
+                            forgotPasswordError = result.message
+                        )
+                    }
+                }
+                is Resource.Loading -> {
+                    _uiState.update { it.copy(isForgotPasswordLoading = true) }
+                }
+            }
+        }
+    }
+
+    fun consumePendingResetNotificationCode() {
+        _uiState.update { it.copy(pendingResetNotificationCode = null) }
+    }
+
+    fun clearPasswordResetSuccessMessage() {
+        _uiState.update { it.copy(passwordResetSuccessMessage = null) }
+    }
+
     fun clearError() {
-        _uiState.update { it.copy(errorMessage = null, verificationInfoMessage = null) }
+        _uiState.update {
+            it.copy(
+                errorMessage = null,
+                verificationInfoMessage = null,
+                passwordResetSuccessMessage = null
+            )
+        }
     }
 }

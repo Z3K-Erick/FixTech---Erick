@@ -16,6 +16,40 @@ object VerificationNotificationHelper {
     private const val CHANNEL_ID = "fixtech_verification_codes"
     private const val CHANNEL_NAME = "Códigos de verificación FixTech"
     private const val NOTIFICATION_ID = 4102
+    private const val RESET_NOTIFICATION_ID = 4103
+
+    fun showPasswordResetCodeNotification(context: Context, code: String) {
+        val cleanCode = code.trim()
+        if (cleanCode.isBlank()) return
+
+        ensureChannel(context)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) return
+        }
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("Recuperación de contraseña FixTech")
+            .setContentText("Tu código de recuperación es: $cleanCode")
+            .setStyle(
+                NotificationCompat.BigTextStyle()
+                    .bigText("Ingresa este código de 6 dígitos para restablecer tu contraseña en FixTech: $cleanCode")
+            )
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .build()
+
+        try {
+            NotificationManagerCompat.from(context).notify(RESET_NOTIFICATION_ID, notification)
+        } catch (_: SecurityException) {
+            // Permiso denegado por el usuario en tiempo de ejecución
+        }
+    }
 
     fun showVerificationCodeNotification(context: Context, code: String) {
         val cleanCode = code.trim()

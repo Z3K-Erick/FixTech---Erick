@@ -50,6 +50,7 @@ import com.fixtech.core.ui.theme.BackgroundDark
 import com.fixtech.core.ui.theme.BorderDark
 import com.fixtech.core.ui.theme.DangerRed
 import com.fixtech.core.ui.theme.PrimaryBlue
+import com.fixtech.core.ui.theme.SuccessGreen
 import com.fixtech.core.ui.theme.SurfaceDark
 import com.fixtech.core.ui.theme.TextPrimary
 import com.fixtech.core.ui.theme.TextSecondary
@@ -66,6 +67,18 @@ fun LoginScreen(
     val uiState by authViewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var biometricError by remember { mutableStateOf<String?>(null) }
+
+    ForgotPasswordDialog(
+        uiState = uiState,
+        onDismiss = authViewModel::dismissForgotPasswordDialog,
+        onEmailChanged = authViewModel::onForgotPasswordEmailChanged,
+        onCodeChanged = authViewModel::onForgotPasswordCodeChanged,
+        onNewPasswordChanged = authViewModel::onForgotPasswordNewPasswordChanged,
+        onConfirmPasswordChanged = authViewModel::onForgotPasswordConfirmPasswordChanged,
+        onSubmitEmail = authViewModel::submitForgotPasswordEmail,
+        onSubmitResetPassword = authViewModel::submitResetPassword,
+        onConsumeResetNotificationCode = authViewModel::consumePendingResetNotificationCode
+    )
 
     val textFieldColors = OutlinedTextFieldDefaults.colors(
         focusedContainerColor = SurfaceDark,
@@ -132,6 +145,14 @@ fun LoginScreen(
                     textAlign = TextAlign.Center,
                     modifier = Modifier.padding(bottom = 12.dp)
                 )
+            } else if (!uiState.passwordResetSuccessMessage.isNullOrBlank()) {
+                Text(
+                    text = uiState.passwordResetSuccessMessage ?: "",
+                    fontSize = 13.sp,
+                    color = SuccessGreen,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(bottom = 12.dp)
+                )
             }
 
             // Campo Correo Electrónico
@@ -165,7 +186,28 @@ fun LoginScreen(
                 colors = textFieldColors
             )
 
-            Spacer(modifier = Modifier.height(24.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                TextButton(
+                    onClick = {
+                        biometricError = null
+                        authViewModel.openForgotPasswordDialog(
+                            role = "USER",
+                            prefillEmail = uiState.email
+                        )
+                    }
+                ) {
+                    Text(
+                        text = "¿Olvidaste tu contraseña?",
+                        fontSize = 13.sp,
+                        color = PrimaryBlue
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
 
             // Botón Principal: "Iniciar Sesión"
             Button(

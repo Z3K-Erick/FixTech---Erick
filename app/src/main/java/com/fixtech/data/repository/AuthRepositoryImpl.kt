@@ -13,8 +13,10 @@ import com.fixtech.data.local.entity.toEntity
 import com.fixtech.data.remote.api.FixTechApiService
 import com.fixtech.data.remote.dto.ApiMessageResponseDto
 import com.fixtech.data.remote.dto.CertificateDto
+import com.fixtech.data.remote.dto.ForgotPasswordRequestDto
 import com.fixtech.data.remote.dto.LoginRequestDto
 import com.fixtech.data.remote.dto.RegisterRequestDto
+import com.fixtech.data.remote.dto.ResetPasswordRequestDto
 import com.fixtech.data.remote.dto.SendCodeRequestDto
 import com.fixtech.data.remote.dto.UserDto
 import com.fixtech.data.remote.dto.VerifyCodeRequestDto
@@ -300,6 +302,112 @@ class AuthRepositoryImpl(
             }
         }
 
+    override suspend fun requestPasswordReset(email: String, role: String): Result<ApiMessageResponseDto> =
+        withContext(Dispatchers.IO) {
+            val trimmedEmail = email.trim()
+            val normalizedRole = if (role.equals("TECH", ignoreCase = true)) "TECH" else "USER"
+            if (trimmedEmail.isBlank() || !trimmedEmail.contains("@")) {
+                return@withContext Resource.Error("Ingresa un correo electrónico válido")
+            }
+
+            val api = apiService
+                ?: return@withContext Resource.Error("Servicio de recuperación no disponible")
+
+            try {
+                val response = api.forgotPassword(
+                    ForgotPasswordRequestDto(
+                        email = trimmedEmail,
+                        role = normalizedRole
+                    )
+                )
+                if (response.success) {
+                    Resource.Success(response)
+                } else {
+                    Resource.Error(response.message.ifBlank { "No se pudo enviar el código de recuperación" })
+                }
+            } catch (e: HttpException) {
+                val msg = extractHttpErrorMessage(e)
+                    ?: if (e.code() == 404) {
+                        "No existe una cuenta registrada con ese correo electrónico"
+                    } else {
+                        "No se pudo solicitar el código de recuperación"
+                    }
+                Resource.Error(msg, e)
+            } catch (e: ConnectException) {
+                Resource.Error("No se pudo conectar con el servidor. Verifica tu conexión a internet.", e)
+            } catch (e: SocketTimeoutException) {
+                Resource.Error("El servidor tardó demasiado en responder. Intenta de nuevo.", e)
+            } catch (e: IOException) {
+                Resource.Error("Error de conexión con el servidor. Intenta de nuevo.", e)
+            } catch (e: Exception) {
+                Resource.Error("No se pudo solicitar el código de recuperación", e)
+            }
+        }
+
+    override suspend fun resetPassword(
+        email: String,
+        role: String,
+        code: String,
+        newPassword: String
+    ): Result<ApiMessageResponseDto> = withContext(Dispatchers.IO) {
+        val trimmedEmail = email.trim()
+        val normalizedRole = if (role.equals("TECH", ignoreCase = true)) "TECH" else "USER"
+        val trimmedCode = code.trim()
+        val trimmedPassword = newPassword.trim()
+
+        if (trimmedEmail.isBlank() || trimmedCode.isBlank() || trimmedPassword.isBlank()) {
+            return@withContext Resource.Error("Completa el código de 6 dígitos y la nueva contraseña")
+        }
+
+        val api = apiService
+            ?: return@withContext Resource.Error("Servicio de recuperación no disponible")
+
+        try {
+            val response = api.resetPassword(
+                ResetPasswordRequestDto(
+                    email = trimmedEmail,
+                    role = normalizedRole,
+                    code = trimmedCode,
+                    newPassword = trimmedPassword
+                )
+            )
+            if (response.success) {
+                // Sincronizar usuario en caché Room si existe (UserEntity no almacena contraseña en texto plano)
+                runCatching {
+                    val cachedUser = userDao.getUserByEmailAndRole(trimmedEmail, normalizedRole)
+                    if (cachedUser != null) {
+                        userDao.upsertUser(cachedUser)
+                    }
+                }
+                // Limpiar credenciales biométricas previas asociadas a ese correo/rol
+                val isTech = normalizedRole == "TECH"
+                sessionManager?.clearBiometricCredentialsForEmail(trimmedEmail, isTech = isTech)
+                val activeRoleMatchesEmail = if (isTech) {
+                    _currentTech.value.email.equals(trimmedEmail, ignoreCase = true)
+                } else {
+                    _currentUser.value.email.equals(trimmedEmail, ignoreCase = true)
+                }
+                if (activeRoleMatchesEmail) {
+                    sessionManager?.clearBiometricCredentials(isTech = isTech)
+                }
+                Resource.Success(response)
+            } else {
+                Resource.Error(response.message.ifBlank { "No se pudo actualizar la contraseña" })
+            }
+        } catch (e: HttpException) {
+            val msg = extractHttpErrorMessage(e) ?: "Código de recuperación inválido o expirado"
+            Resource.Error(msg, e)
+        } catch (e: ConnectException) {
+            Resource.Error("No se pudo conectar con el servidor. Verifica tu conexión a internet.", e)
+        } catch (e: SocketTimeoutException) {
+            Resource.Error("El servidor tardó demasiado en responder. Intenta de nuevo.", e)
+        } catch (e: IOException) {
+            Resource.Error("Error de conexión con el servidor. Intenta de nuevo.", e)
+        } catch (e: Exception) {
+            Resource.Error("No se pudo restablecer la contraseña. Intenta de nuevo.", e)
+        }
+    }
+
     private fun extractHttpErrorMessage(e: HttpException): String? {
         return try {
             val body = e.response()?.errorBody()?.string().orEmpty()
@@ -497,6 +605,11 @@ class AuthRepositoryImpl(
             role = "USER",
             avatarUrl = avatarUri
         )
+        sessionManager?.saveBiometricAccount(
+            userId = resolvedId,
+            email = trimmedEmail,
+            isTech = false
+        )
         return user
     }
 
@@ -583,6 +696,11 @@ class AuthRepositoryImpl(
             role = "TECH",
             avatarUrl = resolvedAvatar
         )
+        sessionManager?.saveBiometricAccount(
+            userId = techAccountId,
+            email = tech.email,
+            isTech = true
+        )
         return tech
     }
 
@@ -662,6 +780,49 @@ class AuthRepositoryImpl(
         }
     }
 
+    override suspend fun verifyAccountExists(userId: String): Result<User> = withContext(Dispatchers.IO) {
+        val cleanId = userId.trim()
+        if (cleanId.isBlank()) {
+            return@withContext Resource.Error("La cuenta no existe")
+        }
+        val api = apiService
+            ?: return@withContext Resource.Error("Servicio de autenticación no disponible")
+        try {
+            val remoteUser = api.getUserById(cleanId)
+            val normalizedRemoteAvatar = MediaPickerHelper.toRemoteImageUrlOrEmpty(
+                remoteUser.profileImageUrl
+            ).ifBlank { null }
+            val resolvedId = remoteUser.id.trim().ifBlank { cleanId }
+            val existingLocal = runCatching { userDao.getUserById(resolvedId) }.getOrNull()
+            val mergedEntity = remoteUser.copy(
+                id = resolvedId,
+                profileImageUrl = normalizedRemoteAvatar.orEmpty()
+            ).toEntity(
+                notificationsEnabled = existingLocal?.notificationsEnabled ?: true,
+                avatarUri = normalizedRemoteAvatar ?: existingLocal?.avatarUri
+            )
+            runCatching { userDao.upsertUser(mergedEntity) }
+            Resource.Success(mergedEntity.toDomain())
+        } catch (e: HttpException) {
+            if (e.code() == 401 || e.code() == 404) {
+                Resource.Error("La cuenta ya no existe o fue eliminada", e)
+            } else {
+                val msg = extractHttpErrorMessage(e) ?: "No se pudo verificar la cuenta"
+                Resource.Error(msg, e)
+            }
+        } catch (e: IOException) {
+            // Si no hay conexión, no invalidamos las credenciales biométricas locales
+            val local = runCatching { userDao.getUserById(cleanId) }.getOrNull()
+            if (local != null) {
+                Resource.Success(local.toDomain())
+            } else {
+                Resource.Error("Error de conexión con el servidor", e)
+            }
+        } catch (e: Exception) {
+            Resource.Error("No se pudo verificar la cuenta", e)
+        }
+    }
+
     override suspend fun getUserById(userId: String): User? = withContext(Dispatchers.IO) {
         val cleanId = userId.trim()
         if (cleanId.isBlank()) return@withContext null
@@ -727,26 +888,33 @@ class AuthRepositoryImpl(
             apiService = apiService
         )
         val remoteUrl = MediaPickerHelper.toRemoteImageUrlOrEmpty(uploadedUrl)
-        val finalUrl = remoteUrl.ifBlank { trimmedUri }
+        if (remoteUrl.isBlank()) {
+            throw IllegalStateException("No se pudo subir la foto de perfil al servidor. Verifica tu conexión e intenta de nuevo.")
+        }
 
         val api = apiService
-        val targetId = user.id.trim()
-        if (api != null && targetId.isNotBlank() && remoteUrl.isNotBlank()) {
+            ?: throw IllegalStateException("Servicio remoto no disponible para guardar la foto de perfil.")
+        val targetId = user.id.trim().ifBlank {
+            sessionManager?.sessionFlow?.firstOrNull()?.userId?.trim().orEmpty()
+        }
+        if (targetId.isBlank()) {
+            throw IllegalStateException("No se pudo identificar la cuenta para actualizar la foto de perfil.")
+        }
+
+        var lastError: Exception? = null
+        repeat(2) {
             try {
                 val syncedUser = api.updateUser(
                     id = targetId,
-                    user = user.copy(avatarUri = remoteUrl).toDto()
+                    user = user.copy(id = targetId, avatarUri = remoteUrl).toDto()
                 )
                 val serverUrl = MediaPickerHelper.toRemoteImageUrlOrEmpty(syncedUser.profileImageUrl)
-                if (serverUrl.isNotBlank()) {
-                    return serverUrl
-                }
-            } catch (_: Exception) {
-                // Mantiene la URL remota ya subida o fallback local
+                return serverUrl.ifBlank { remoteUrl }
+            } catch (e: Exception) {
+                lastError = e
             }
         }
-
-        return finalUrl
+        throw lastError ?: IllegalStateException("No se pudo sincronizar la foto de perfil con el servidor.")
     }
 
     override suspend fun updateUserAvatar(avatarUri: String?) {
@@ -981,6 +1149,7 @@ class AuthRepositoryImpl(
             )
         }
 
+        sessionManager?.clearBiometricCredentials()
         sessionManager?.clearSession()
         Resource.Success(Unit)
     }

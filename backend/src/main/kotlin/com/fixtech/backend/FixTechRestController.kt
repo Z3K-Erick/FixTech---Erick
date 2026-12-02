@@ -53,6 +53,18 @@ data class VerifyCodeRequestDto(
     val code: String = ""
 )
 
+data class ForgotPasswordRequestDto(
+    val email: String = "",
+    val role: String = "USER"
+)
+
+data class ResetPasswordRequestDto(
+    val email: String = "",
+    val role: String = "USER",
+    val code: String = "",
+    val newPassword: String = ""
+)
+
 data class RegisterRequestDto(
     val name: String = "",
     val email: String = "",
@@ -173,6 +185,7 @@ class FixTechRestController(
     private val usersByKey = ConcurrentHashMap<String, StoredAccount>()
     private val usersById = ConcurrentHashMap<String, UserDto>()
     private val verificationCodesByEmail = ConcurrentHashMap<String, VerificationCodeEntry>()
+    private val passwordResetCodesByKey = ConcurrentHashMap<String, VerificationCodeEntry>()
     private val devices = CopyOnWriteArrayList<DeviceDto>()
     private val guides = CopyOnWriteArrayList<GuideDto>()
     private val imagesById = ConcurrentHashMap<String, ByteArray>()
@@ -769,13 +782,196 @@ class FixTechRestController(
         )
     }
 
+    @PostMapping("/auth/forgot-password")
+    fun forgotPassword(@RequestBody request: ForgotPasswordRequestDto): ResponseEntity<ApiMessageResponseDto> {
+        val email = request.email.trim().lowercase()
+        val normalizedRole = normalizeRole(request.role)
+
+        if (email.isBlank() || !email.contains("@")) {
+            return ResponseEntity.badRequest().body(
+                ApiMessageResponseDto(
+                    success = false,
+                    message = "Ingresa un correo electrónico válido",
+                    fallbackCode = null
+                )
+            )
+        }
+
+        val key = accountKey(email, normalizedRole)
+        val existingAccount = usersByKey[key]
+            ?: usersByKey.values.find {
+                it.user.email.equals(email, ignoreCase = true) &&
+                    it.user.role.equals(normalizedRole, ignoreCase = true)
+            }
+
+        if (existingAccount == null) {
+            val notFoundMsg = if (normalizedRole == "TECH") {
+                "No existe una cuenta de técnico registrada con ese correo electrónico"
+            } else {
+                "No existe una cuenta de usuario registrada con ese correo electrónico"
+            }
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(
+                ApiMessageResponseDto(
+                    success = false,
+                    message = notFoundMsg,
+                    fallbackCode = null
+                )
+            )
+        }
+
+        val generatedCode = (100000 + secureRandom.nextInt(900000)).toString()
+        val expiresAt = System.currentTimeMillis() + CODE_EXPIRATION_MILLIS
+        passwordResetCodesByKey[key] = VerificationCodeEntry(
+            code = generatedCode,
+            expiresAtMillis = expiresAt
+        )
+
+        val resendApiKey = System.getenv("RESEND_API_KEY")?.trim().orEmpty()
+        if (resendApiKey.isNotEmpty()) {
+            val emailSent = sendPasswordResetCodeViaResend(
+                apiKey = resendApiKey,
+                toEmail = email,
+                code = generatedCode
+            )
+            if (emailSent) {
+                return ResponseEntity.ok(
+                    ApiMessageResponseDto(
+                        success = true,
+                        message = "Código de recuperación enviado a $email",
+                        fallbackCode = null
+                    )
+                )
+            }
+        }
+
+        return ResponseEntity.ok(
+            ApiMessageResponseDto(
+                success = true,
+                message = "Código de recuperación enviado. Revisa tu notificación.",
+                fallbackCode = generatedCode
+            )
+        )
+    }
+
+    @PostMapping("/auth/reset-password")
+    fun resetPassword(@RequestBody request: ResetPasswordRequestDto): ResponseEntity<ApiMessageResponseDto> {
+        val email = request.email.trim().lowercase()
+        val normalizedRole = normalizeRole(request.role)
+        val code = request.code.trim()
+        val newPassword = request.newPassword.trim()
+
+        if (email.isBlank() || !email.contains("@")) {
+            return ResponseEntity.badRequest().body(
+                ApiMessageResponseDto(
+                    success = false,
+                    message = "Ingresa un correo electrónico válido"
+                )
+            )
+        }
+
+        if (code.length != 6 || !code.all { it.isDigit() }) {
+            return ResponseEntity.badRequest().body(
+                ApiMessageResponseDto(
+                    success = false,
+                    message = "Ingresa el código numérico de 6 dígitos"
+                )
+            )
+        }
+
+        if (newPassword.length < 4) {
+            return ResponseEntity.badRequest().body(
+                ApiMessageResponseDto(
+                    success = false,
+                    message = "La nueva contraseña debe tener al menos 4 caracteres"
+                )
+            )
+        }
+
+        val key = accountKey(email, normalizedRole)
+        val existingEntry = usersByKey.entries.firstOrNull { (entryKey, account) ->
+            entryKey == key ||
+                (account.user.email.equals(email, ignoreCase = true) &&
+                    account.user.role.equals(normalizedRole, ignoreCase = true))
+        }
+
+        if (existingEntry == null) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(
+                ApiMessageResponseDto(
+                    success = false,
+                    message = "No existe una cuenta registrada con ese correo electrónico"
+                )
+            )
+        }
+
+        val resetEntry = passwordResetCodesByKey[key]
+        if (resetEntry == null || System.currentTimeMillis() > resetEntry.expiresAtMillis) {
+            passwordResetCodesByKey.remove(key)
+            return ResponseEntity.badRequest().body(
+                ApiMessageResponseDto(
+                    success = false,
+                    message = "Código de recuperación inválido o expirado"
+                )
+            )
+        }
+
+        if (resetEntry.code != code) {
+            return ResponseEntity.badRequest().body(
+                ApiMessageResponseDto(
+                    success = false,
+                    message = "Código de recuperación incorrecto"
+                )
+            )
+        }
+
+        usersByKey[existingEntry.key] = existingEntry.value.copy(password = newPassword)
+        usersById[existingEntry.value.user.id] = existingEntry.value.user
+        passwordResetCodesByKey.remove(key)
+
+        return ResponseEntity.ok(
+            ApiMessageResponseDto(
+                success = true,
+                message = "Contraseña actualizada correctamente. Ya puedes iniciar sesión."
+            )
+        )
+    }
+
+    private fun sendPasswordResetCodeViaResend(apiKey: String, toEmail: String, code: String): Boolean {
+        return try {
+            val fromEmail = System.getenv("RESEND_FROM_EMAIL")?.trim().takeUnless { it.isNullOrBlank() }
+                ?: "FixTech <onboarding@resend.dev>"
+            val payload = mapOf(
+                "from" to fromEmail,
+                "to" to listOf(toEmail),
+                "subject" to "Recuperación de contraseña FixTech",
+                "html" to "<p>Tu código de recuperación de contraseña en <strong>FixTech</strong> es:</p>" +
+                    "<h2 style=\"letter-spacing:4px;\">$code</h2>" +
+                    "<p>Este código expira en 10 minutos.</p>"
+            )
+            val bodyJson = objectMapper.writeValueAsString(payload)
+            val httpRequest = HttpRequest.newBuilder()
+                .uri(URI.create("https://api.resend.com/emails"))
+                .timeout(Duration.ofSeconds(10))
+                .header("Authorization", "Bearer $apiKey")
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(bodyJson))
+                .build()
+
+            val response = httpClient.send(httpRequest, HttpResponse.BodyHandlers.ofString())
+            response.statusCode() in 200..299
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     // =========================================================================
     // Usuarios / Perfiles de Técnicos
     // =========================================================================
 
     @GetMapping("/users")
     fun getUsers(): List<UserDto> {
-        return usersById.values.toList()
+        return usersById.values.map { user ->
+            user.copy(profileImageUrl = normalizeStoredImageUrl(user.profileImageUrl))
+        }
     }
 
     @GetMapping("/users/{id}")
@@ -784,7 +980,9 @@ class FixTechRestController(
         val user = usersById[cleanId]
             ?: usersById.values.find { it.id.equals(cleanId, ignoreCase = true) }
         return if (user != null) {
-            ResponseEntity.ok(user)
+            ResponseEntity.ok(
+                user.copy(profileImageUrl = normalizeStoredImageUrl(user.profileImageUrl))
+            )
         } else {
             ResponseEntity.notFound().build()
         }
@@ -807,7 +1005,7 @@ class FixTechRestController(
             existing.copy(
                 fullName = request.fullName.trim().ifBlank { existing.fullName },
                 email = request.email.trim().lowercase().ifBlank { existing.email },
-                profileImageUrl = normalizedPhotoUrl
+                profileImageUrl = normalizedPhotoUrl.ifBlank { normalizeStoredImageUrl(existing.profileImageUrl) }
             )
         } else {
             UserDto(

@@ -36,6 +36,20 @@ object BiometricAuthHelper {
     }
 
     /**
+     * Desactiva y limpia las credenciales/banderas biométricas locales.
+     * Si [isTech] es null, limpia tanto el acceso biométrico de usuario como el de técnico.
+     */
+    fun clearBiometricCredentials(context: Context, isTech: Boolean? = null) {
+        val editor = getPrefs(context).edit()
+        when (isTech) {
+            true -> editor.remove(KEY_TECH_BIOMETRIC)
+            false -> editor.remove(KEY_USER_BIOMETRIC)
+            null -> editor.clear()
+        }
+        editor.apply()
+    }
+
+    /**
      * Verifica si el hardware soporta y tiene configurada biometría fuerte o débil.
      */
     fun canAuthenticate(context: Context): Boolean {
