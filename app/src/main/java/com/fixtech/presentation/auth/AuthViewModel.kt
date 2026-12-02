@@ -35,29 +35,49 @@ class AuthViewModel(
         }
     }
 
-    fun onBiometricLoginSuccess(isTech: Boolean) {
+    fun onBiometricLoginSuccess(isTech: Boolean, onSuccess: () -> Unit = {}) {
         viewModelScope.launch {
             if (isTech) {
                 val currentTech = authRepository.currentTech.value
-                val emailOrId = currentTech.email.ifBlank { Constants.DEFAULT_TECH_ID }
-                val tech = authRepository.loginTech(emailOrId, "biometric")
-                val techSessionId = tech.id.ifBlank {
-                    if (tech.email.isNotBlank()) "tech_${tech.email.lowercase()}" else Constants.DEFAULT_TECH_ID
+                if (currentTech.email.isBlank() || !currentTech.role.equals("TECH", ignoreCase = true)) {
+                    _uiState.update {
+                        it.copy(errorMessage = "Inicia sesión primero con tu cuenta de técnico")
+                    }
+                    return@launch
                 }
-                sessionManager?.saveSession(
+                val techSessionId = currentTech.id.ifBlank {
+                    "tech_${currentTech.email.lowercase()}"
+                }
+                authRepository.restoreSession(
                     userId = techSessionId,
-                    name = tech.fullName,
+                    name = currentTech.fullName,
                     role = "TECH"
                 )
+                sessionManager?.saveSession(
+                    userId = techSessionId,
+                    name = currentTech.fullName,
+                    role = "TECH"
+                )
+                onSuccess()
             } else {
                 val currentUser = authRepository.currentUser.value
-                val emailOrId = currentUser.email.ifBlank { currentUser.id.removePrefix("user_") }
-                val user = authRepository.loginUser(emailOrId, "biometric")
-                sessionManager?.saveSession(
-                    userId = user.id,
-                    name = user.fullName,
+                if (currentUser.email.isBlank() || !currentUser.role.equals("USER", ignoreCase = true)) {
+                    _uiState.update {
+                        it.copy(errorMessage = "Inicia sesión primero con tu correo y contraseña")
+                    }
+                    return@launch
+                }
+                authRepository.restoreSession(
+                    userId = currentUser.id,
+                    name = currentUser.fullName,
                     role = "USER"
                 )
+                sessionManager?.saveSession(
+                    userId = currentUser.id,
+                    name = currentUser.fullName,
+                    role = "USER"
+                )
+                onSuccess()
             }
         }
     }
@@ -83,30 +103,54 @@ class AuthViewModel(
         }
     }
 
-    fun validateUserLogin(): Boolean {
+    fun validateUserLogin(onSuccess: () -> Unit = {}): Boolean {
         val current = _uiState.value
         val emailValid = current.email.isNotBlank()
         val passwordValid = current.password.isNotBlank()
         _uiState.update {
             it.copy(
                 isEmailError = !emailValid,
-                isPasswordError = !passwordValid
+                isPasswordError = !passwordValid,
+                errorMessage = if (!emailValid || !passwordValid) {
+                    "Ingresa tu correo electrónico y contraseña"
+                } else {
+                    null
+                }
             )
         }
         if (emailValid && passwordValid) {
-            val emailToLogin = current.email
+            val emailToLogin = current.email.trim()
             val passwordToLogin = current.password
             viewModelScope.launch {
                 _uiState.update { it.copy(isLoading = true, errorMessage = null) }
                 when (val result = authRepository.login(emailToLogin, passwordToLogin, "USER")) {
                     is Resource.Success -> {
                         val user = result.data
+                        if (!user.role.equals("USER", ignoreCase = true)) {
+                            _uiState.update {
+                                it.copy(
+                                    isLoading = false,
+                                    errorMessage = "Esta cuenta pertenece a un técnico; inicia sesión desde el acceso de técnicos"
+                                )
+                            }
+                            return@launch
+                        }
                         sessionManager?.saveSession(
                             userId = user.id,
                             name = user.fullName,
                             role = "USER"
                         )
-                        _uiState.update { it.copy(isLoading = false, errorMessage = null) }
+                        _uiState.update {
+                            it.copy(
+                                email = "",
+                                password = "",
+                                isEmailError = false,
+                                isPasswordError = false,
+                                isLoading = false,
+                                errorMessage = null
+                            )
+                        }
+                        onSuccess()
                     }
                     is Resource.Error -> {
                         _uiState.update { it.copy(isLoading = false, errorMessage = result.message) }
@@ -115,9 +159,6 @@ class AuthViewModel(
                         _uiState.update { it.copy(isLoading = true) }
                     }
                 }
-            }
-            _uiState.update {
-                it.copy(email = "", password = "", isEmailError = false, isPasswordError = false, errorMessage = null)
             }
         }
         return emailValid && passwordValid
@@ -154,7 +195,7 @@ class AuthViewModel(
         }
     }
 
-    fun validateUserRegister(): Boolean {
+    fun validateUserRegister(onSuccess: () -> Unit = {}): Boolean {
         val current = _uiState.value
         val nameValid = current.registerFullName.isNotBlank()
         val emailValid = current.registerEmail.isNotBlank()
@@ -163,12 +204,17 @@ class AuthViewModel(
             it.copy(
                 isRegisterFullNameError = !nameValid,
                 isRegisterEmailError = !emailValid,
-                isRegisterPasswordError = !passwordValid
+                isRegisterPasswordError = !passwordValid,
+                errorMessage = if (!nameValid || !emailValid || !passwordValid) {
+                    "Completa todos los campos obligatorios"
+                } else {
+                    null
+                }
             )
         }
         if (nameValid && emailValid && passwordValid) {
-            val fullName = current.registerFullName
-            val email = current.registerEmail
+            val fullName = current.registerFullName.trim()
+            val email = current.registerEmail.trim()
             val password = current.registerPassword
             viewModelScope.launch {
                 _uiState.update { it.copy(isLoading = true, errorMessage = null) }
@@ -180,7 +226,19 @@ class AuthViewModel(
                             name = user.fullName,
                             role = "USER"
                         )
-                        _uiState.update { it.copy(isLoading = false, errorMessage = null) }
+                        _uiState.update {
+                            it.copy(
+                                registerFullName = "",
+                                registerEmail = "",
+                                registerPassword = "",
+                                isRegisterFullNameError = false,
+                                isRegisterEmailError = false,
+                                isRegisterPasswordError = false,
+                                isLoading = false,
+                                errorMessage = null
+                            )
+                        }
+                        onSuccess()
                     }
                     is Resource.Error -> {
                         _uiState.update { it.copy(isLoading = false, errorMessage = result.message) }
@@ -189,17 +247,6 @@ class AuthViewModel(
                         _uiState.update { it.copy(isLoading = true) }
                     }
                 }
-            }
-            _uiState.update {
-                it.copy(
-                    registerFullName = "",
-                    registerEmail = "",
-                    registerPassword = "",
-                    isRegisterFullNameError = false,
-                    isRegisterEmailError = false,
-                    isRegisterPasswordError = false,
-                    errorMessage = null
-                )
             }
         }
         return nameValid && emailValid && passwordValid
@@ -226,24 +273,38 @@ class AuthViewModel(
         }
     }
 
-    fun validateTechLogin(): Boolean {
+    fun validateTechLogin(onSuccess: () -> Unit = {}): Boolean {
         val current = _uiState.value
         val emailValid = current.techEmail.isNotBlank()
         val passwordValid = current.techPassword.isNotBlank()
         _uiState.update {
             it.copy(
                 isTechEmailError = !emailValid,
-                isTechPasswordError = !passwordValid
+                isTechPasswordError = !passwordValid,
+                errorMessage = if (!emailValid || !passwordValid) {
+                    "Ingresa tu correo electrónico y contraseña"
+                } else {
+                    null
+                }
             )
         }
         if (emailValid && passwordValid) {
-            val email = current.techEmail
+            val email = current.techEmail.trim()
             val password = current.techPassword
             viewModelScope.launch {
                 _uiState.update { it.copy(isLoading = true, errorMessage = null) }
                 when (val result = authRepository.login(email, password, "TECH")) {
                     is Resource.Success -> {
                         val tech = result.data
+                        if (!tech.role.equals("TECH", ignoreCase = true)) {
+                            _uiState.update {
+                                it.copy(
+                                    isLoading = false,
+                                    errorMessage = "Esta cuenta pertenece a un usuario normal y no tiene acceso de técnico"
+                                )
+                            }
+                            return@launch
+                        }
                         val techSessionId = tech.id.ifBlank {
                             if (tech.email.isNotBlank()) "tech_${tech.email.lowercase()}" else Constants.DEFAULT_TECH_ID
                         }
@@ -252,7 +313,17 @@ class AuthViewModel(
                             name = tech.fullName,
                             role = "TECH"
                         )
-                        _uiState.update { it.copy(isLoading = false, errorMessage = null) }
+                        _uiState.update {
+                            it.copy(
+                                techEmail = "",
+                                techPassword = "",
+                                isTechEmailError = false,
+                                isTechPasswordError = false,
+                                isLoading = false,
+                                errorMessage = null
+                            )
+                        }
+                        onSuccess()
                     }
                     is Resource.Error -> {
                         _uiState.update { it.copy(isLoading = false, errorMessage = result.message) }
@@ -261,9 +332,6 @@ class AuthViewModel(
                         _uiState.update { it.copy(isLoading = true) }
                     }
                 }
-            }
-            _uiState.update {
-                it.copy(techEmail = "", techPassword = "", isTechEmailError = false, isTechPasswordError = false, errorMessage = null)
             }
         }
         return emailValid && passwordValid

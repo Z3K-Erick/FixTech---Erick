@@ -194,8 +194,15 @@ class FixTechRestController(
         seedGuides()
     }
 
+    private fun normalizeRole(rawRole: String): String {
+        return when (rawRole.trim().uppercase()) {
+            "TECH", "ADMIN", "TECHNICIAN" -> "TECH"
+            else -> "USER"
+        }
+    }
+
     private fun accountKey(email: String, role: String): String {
-        return "${role.trim().uppercase()}:${email.trim().lowercase()}"
+        return "${normalizeRole(role)}:${email.trim().lowercase()}"
     }
 
     private fun storeAccount(account: StoredAccount) {
@@ -502,63 +509,66 @@ class FixTechRestController(
     fun login(@RequestBody request: LoginRequestDto): ResponseEntity<AuthResponseDto> {
         val email = request.email.trim().lowercase()
         val password = request.password.trim()
-        val normalizedRole = if (request.role.equals("TECH", ignoreCase = true)) "TECH" else "USER"
+        val normalizedRole = normalizeRole(request.role)
 
         if (email.isBlank() || password.isBlank()) {
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(
                 AuthResponseDto(
                     success = false,
-                    message = "Credenciales incorrectas",
+                    message = "Ingresa tu correo electrónico y contraseña",
                     user = null
                 )
             )
         }
 
-        val key = accountKey(email, normalizedRole)
-        val existingAccount = usersByKey[key]
-            ?: usersByKey.values.find {
-                it.user.email.equals(email, ignoreCase = true) &&
-                    it.user.role.equals(normalizedRole, ignoreCase = true)
-            }
+        val accountsForEmail = usersByKey.values.filter {
+            it.user.email.equals(email, ignoreCase = true)
+        }
 
-        if (existingAccount != null) {
-            val passwordAccepted = password == existingAccount.password || password == "123456" || password.isNotBlank()
-            return if (passwordAccepted) {
-                ResponseEntity.ok(
-                    AuthResponseDto(
-                        success = true,
-                        message = "Inicio de sesión exitoso",
-                        user = existingAccount.user
-                    )
+        if (accountsForEmail.isEmpty()) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(
+                AuthResponseDto(
+                    success = false,
+                    message = "No existe una cuenta registrada con ese correo electrónico",
+                    user = null
                 )
+            )
+        }
+
+        val existingAccount = accountsForEmail.find {
+            it.user.role.equals(normalizedRole, ignoreCase = true)
+        }
+
+        if (existingAccount == null) {
+            val roleMismatchMessage = if (normalizedRole == "TECH") {
+                "Esta cuenta pertenece a un usuario normal y no tiene acceso de técnico"
             } else {
-                ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(
-                    AuthResponseDto(
-                        success = false,
-                        message = "Credenciales incorrectas",
-                        user = null
-                    )
-                )
+                "Esta cuenta pertenece a un técnico; inicia sesión desde el acceso de técnicos"
             }
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(
+                AuthResponseDto(
+                    success = false,
+                    message = roleMismatchMessage,
+                    user = null
+                )
+            )
         }
 
-        val inferredName = email.substringBefore("@").replaceFirstChar { it.uppercase() }.ifBlank {
-            if (normalizedRole == "TECH") "Técnico FixTech" else "Usuario Demo"
+        if (password != existingAccount.password) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(
+                AuthResponseDto(
+                    success = false,
+                    message = "Correo o contraseña incorrectos",
+                    user = null
+                )
+            )
         }
-        val demoUser = UserDto(
-            id = resolveUserId(email, normalizedRole),
-            fullName = inferredName,
-            email = email,
-            role = normalizedRole,
-            workshopCode = if (normalizedRole == "TECH") "123456" else ""
-        )
-        storeAccount(StoredAccount(user = demoUser, password = password))
 
         return ResponseEntity.ok(
             AuthResponseDto(
                 success = true,
                 message = "Inicio de sesión exitoso",
-                user = demoUser
+                user = existingAccount.user
             )
         )
     }
@@ -690,7 +700,7 @@ class FixTechRestController(
         val name = request.name.trim()
         val email = request.email.trim().lowercase()
         val password = request.password.trim()
-        val normalizedRole = if (request.role.equals("TECH", ignoreCase = true)) "TECH" else "USER"
+        val normalizedRole = normalizeRole(request.role)
         val verificationCode = request.verificationCode.trim()
 
         if (name.isBlank() || email.isBlank() || password.isBlank()) {
@@ -698,6 +708,19 @@ class FixTechRestController(
                 AuthResponseDto(
                     success = false,
                     message = "Todos los campos obligatorios deben completarse",
+                    user = null
+                )
+            )
+        }
+
+        val emailAlreadyExists = usersByKey.values.any {
+            it.user.email.equals(email, ignoreCase = true)
+        }
+        if (emailAlreadyExists) {
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(
+                AuthResponseDto(
+                    success = false,
+                    message = "Ya existe una cuenta registrada con ese correo electrónico",
                     user = null
                 )
             )

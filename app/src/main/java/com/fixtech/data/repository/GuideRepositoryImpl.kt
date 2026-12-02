@@ -146,18 +146,15 @@ class GuideRepositoryImpl(
 
     override suspend fun refreshFromRemote() {
         withContext(Dispatchers.IO) {
+            val api = apiService ?: return@withContext
             try {
-                val remoteGuides = apiService?.getGuides().orEmpty()
-                if (remoteGuides.isNotEmpty()) {
-                    remoteGuides
-                        .filter { it.id.isNotBlank() }
-                        .forEach { remoteGuide ->
-                            guideDao.upsertGuideWithSteps(
-                                guide = remoteGuide.toEntity(),
-                                steps = remoteGuide.toStepEntities()
-                            )
-                        }
-                }
+                val remoteGuides = api.getGuides()
+                val remoteGuidesWithSteps = remoteGuides
+                    .filter { it.id.isNotBlank() }
+                    .map { remoteGuide ->
+                        remoteGuide.toEntity() to remoteGuide.toStepEntities()
+                    }
+                guideDao.reconcileWithRemote(remoteGuidesWithSteps)
             } catch (_: Exception) {
                 // Fallback offline resiliente: Room mantiene intactas las guías y pasos locales
             }

@@ -170,9 +170,7 @@ fun RegisterScreen(
             // Botón Registrarse
             Button(
                 onClick = {
-                    if (authViewModel.validateUserRegister()) {
-                        onRegisterSuccess()
-                    }
+                    authViewModel.validateUserRegister(onSuccess = onRegisterSuccess)
                 },
                 enabled = !uiState.isLoading,
                 modifier = Modifier

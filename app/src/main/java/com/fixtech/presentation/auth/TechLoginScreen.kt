@@ -172,9 +172,7 @@ fun TechLoginScreen(
             Button(
                 onClick = {
                     biometricError = null
-                    if (authViewModel.validateTechLogin()) {
-                        onNavigateToTechHome()
-                    }
+                    authViewModel.validateTechLogin(onSuccess = onNavigateToTechHome)
                 },
                 enabled = !uiState.isLoading,
                 modifier = Modifier
@@ -222,8 +220,10 @@ fun TechLoginScreen(
                                 subtitle = "Coloca tu huella digital para ingresar",
                                 onSuccess = {
                                     biometricError = null
-                                    authViewModel.onBiometricLoginSuccess(isTech = true)
-                                    onNavigateToTechHome()
+                                    authViewModel.onBiometricLoginSuccess(
+                                        isTech = true,
+                                        onSuccess = onNavigateToTechHome
+                                    )
                                 },
                                 onError = { error ->
                                     biometricError = error

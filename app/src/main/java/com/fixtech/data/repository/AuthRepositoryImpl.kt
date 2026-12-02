@@ -142,15 +142,12 @@ class AuthRepositoryImpl(
         withContext(Dispatchers.IO) {
             val normalizedRole = if (role.equals("TECH", ignoreCase = true)) "TECH" else "USER"
             val trimmedEmail = email.trim()
-            val api = apiService
-            if (api == null) {
-                val localUser = if (normalizedRole == "TECH") {
-                    loginTechLocal(trimmedEmail, password)
-                } else {
-                    loginUserLocal(trimmedEmail, password)
-                }
-                return@withContext Resource.Success(localUser)
+            if (trimmedEmail.isBlank() || password.isBlank()) {
+                return@withContext Resource.Error("Ingresa tu correo electrónico y contraseña")
             }
+
+            val api = apiService
+                ?: return@withContext Resource.Error("Servicio de autenticación no disponible")
 
             try {
                 val response = api.login(
@@ -160,51 +157,38 @@ class AuthRepositoryImpl(
                         role = normalizedRole
                     )
                 )
-                if (response.success) {
+                val remoteUser = response.user
+                if (response.success && remoteUser != null) {
+                    if (!remoteUser.role.equals(normalizedRole, ignoreCase = true)) {
+                        val roleError = if (normalizedRole == "TECH") {
+                            "Esta cuenta pertenece a un usuario normal y no tiene acceso de técnico"
+                        } else {
+                            "Esta cuenta pertenece a un técnico; inicia sesión desde el acceso de técnicos"
+                        }
+                        return@withContext Resource.Error(roleError)
+                    }
                     val savedUser = persistRemoteUserAndSession(
-                        remoteUser = response.user,
+                        remoteUser = remoteUser,
                         fallbackEmail = trimmedEmail,
-                        fallbackName = response.user?.fullName.orEmpty(),
+                        fallbackName = remoteUser.fullName,
                         fallbackRole = normalizedRole,
-                        fallbackWorkshopCode = response.user?.workshopCode.orEmpty()
+                        fallbackWorkshopCode = remoteUser.workshopCode
                     )
                     Resource.Success(savedUser)
                 } else {
                     Resource.Error(response.message.ifBlank { "Credenciales incorrectas" })
                 }
             } catch (e: HttpException) {
-                Resource.Error("Credenciales incorrectas", e)
+                val serverMessage = extractHttpErrorMessage(e) ?: "Credenciales incorrectas"
+                Resource.Error(serverMessage, e)
             } catch (e: ConnectException) {
-                // Fallback Resiliente (Modo Offline/Demo)
-                val localUser = if (normalizedRole == "TECH") {
-                    loginTechLocal(trimmedEmail, password)
-                } else {
-                    loginUserLocal(trimmedEmail, password)
-                }
-                Resource.Success(localUser)
+                Resource.Error("No se pudo conectar con el servidor. Verifica tu conexión a internet.", e)
             } catch (e: SocketTimeoutException) {
-                // Fallback Resiliente (Modo Offline/Demo)
-                val localUser = if (normalizedRole == "TECH") {
-                    loginTechLocal(trimmedEmail, password)
-                } else {
-                    loginUserLocal(trimmedEmail, password)
-                }
-                Resource.Success(localUser)
+                Resource.Error("El servidor tardó demasiado en responder. Intenta de nuevo.", e)
             } catch (e: IOException) {
-                // Fallback Resiliente (Modo Offline/Demo)
-                val localUser = if (normalizedRole == "TECH") {
-                    loginTechLocal(trimmedEmail, password)
-                } else {
-                    loginUserLocal(trimmedEmail, password)
-                }
-                Resource.Success(localUser)
+                Resource.Error("Error de conexión con el servidor. Intenta de nuevo.", e)
             } catch (e: Exception) {
-                val localUser = if (normalizedRole == "TECH") {
-                    loginTechLocal(trimmedEmail, password)
-                } else {
-                    loginUserLocal(trimmedEmail, password)
-                }
-                Resource.Success(localUser)
+                Resource.Error("No se pudo iniciar sesión. Intenta de nuevo.", e)
             }
         }
 
@@ -220,15 +204,7 @@ class AuthRepositoryImpl(
         val trimmedEmail = email.trim()
         val trimmedCode = verificationCode.trim()
         val api = apiService
-
-        if (api == null) {
-            val localUser = if (normalizedRole == "TECH") {
-                registerTechLocal(trimmedName, trimmedEmail, trimmedCode, password)
-            } else {
-                registerUserLocal(trimmedName, trimmedEmail, password)
-            }
-            return@withContext Resource.Success(localUser)
-        }
+            ?: return@withContext Resource.Error("Servicio de registro no disponible")
 
         try {
             val response = api.register(
@@ -240,9 +216,10 @@ class AuthRepositoryImpl(
                     verificationCode = trimmedCode
                 )
             )
-            if (response.success) {
+            val remoteUser = response.user
+            if (response.success && remoteUser != null) {
                 val savedUser = persistRemoteUserAndSession(
-                    remoteUser = response.user,
+                    remoteUser = remoteUser,
                     fallbackEmail = trimmedEmail,
                     fallbackName = trimmedName,
                     fallbackRole = normalizedRole,
@@ -256,36 +233,13 @@ class AuthRepositoryImpl(
             val serverMessage = extractHttpErrorMessage(e) ?: "Datos de registro inválidos"
             Resource.Error(serverMessage, e)
         } catch (e: ConnectException) {
-            // Fallback Resiliente (Modo Offline/Demo)
-            val localUser = if (normalizedRole == "TECH") {
-                registerTechLocal(trimmedName, trimmedEmail, trimmedCode, password)
-            } else {
-                registerUserLocal(trimmedName, trimmedEmail, password)
-            }
-            Resource.Success(localUser)
+            Resource.Error("No se pudo conectar con el servidor. Verifica tu conexión a internet.", e)
         } catch (e: SocketTimeoutException) {
-            // Fallback Resiliente (Modo Offline/Demo)
-            val localUser = if (normalizedRole == "TECH") {
-                registerTechLocal(trimmedName, trimmedEmail, trimmedCode, password)
-            } else {
-                registerUserLocal(trimmedName, trimmedEmail, password)
-            }
-            Resource.Success(localUser)
+            Resource.Error("El servidor tardó demasiado en responder. Intenta de nuevo.", e)
         } catch (e: IOException) {
-            // Fallback Resiliente (Modo Offline/Demo)
-            val localUser = if (normalizedRole == "TECH") {
-                registerTechLocal(trimmedName, trimmedEmail, trimmedCode, password)
-            } else {
-                registerUserLocal(trimmedName, trimmedEmail, password)
-            }
-            Resource.Success(localUser)
+            Resource.Error("Error de conexión con el servidor. Intenta de nuevo.", e)
         } catch (e: Exception) {
-            val localUser = if (normalizedRole == "TECH") {
-                registerTechLocal(trimmedName, trimmedEmail, trimmedCode, password)
-            } else {
-                registerUserLocal(trimmedName, trimmedEmail, password)
-            }
-            Resource.Success(localUser)
+            Resource.Error("No se pudo registrar la cuenta. Intenta de nuevo.", e)
         }
     }
 
@@ -393,21 +347,24 @@ class AuthRepositoryImpl(
     override suspend fun loginUser(email: String, password: String): User {
         return when (val result = login(email, password, "USER")) {
             is Resource.Success -> result.data
-            else -> loginUserLocal(email, password)
+            is Resource.Error -> throw IllegalStateException(result.message)
+            is Resource.Loading -> throw IllegalStateException("Autenticación en progreso")
         }
     }
 
     override suspend fun registerUser(fullName: String, email: String, password: String): User {
         return when (val result = register(fullName, email, password, "USER")) {
             is Resource.Success -> result.data
-            else -> registerUserLocal(fullName, email, password)
+            is Resource.Error -> throw IllegalStateException(result.message)
+            is Resource.Loading -> throw IllegalStateException("Registro en progreso")
         }
     }
 
     override suspend fun loginTech(email: String, password: String): User {
         return when (val result = login(email, password, "TECH")) {
             is Resource.Success -> result.data
-            else -> loginTechLocal(email, password)
+            is Resource.Error -> throw IllegalStateException(result.message)
+            is Resource.Loading -> throw IllegalStateException("Autenticación en progreso")
         }
     }
 
@@ -419,7 +376,8 @@ class AuthRepositoryImpl(
     ): User {
         return when (val result = register(fullName, email, password, "TECH", workshopCode)) {
             is Resource.Success -> result.data
-            else -> registerTechLocal(fullName, email, workshopCode, password)
+            is Resource.Error -> throw IllegalStateException(result.message)
+            is Resource.Loading -> throw IllegalStateException("Registro en progreso")
         }
     }
 

@@ -113,6 +113,39 @@ interface DeviceDao {
     @Query("DELETE FROM devices WHERE id = :deviceId")
     suspend fun deleteDeviceById(deviceId: String)
 
+    @Query("DELETE FROM devices WHERE id NOT IN (:remoteIds)")
+    suspend fun deleteDevicesNotIn(remoteIds: List<String>)
+
+    @Query("DELETE FROM devices")
+    suspend fun deleteAllDevices()
+
+    @Query("DELETE FROM user_favorite_devices WHERE deviceId NOT IN (SELECT id FROM devices)")
+    suspend fun deleteOrphanedFavoriteDevices()
+
+    @Query("DELETE FROM guide_steps WHERE guideId IN (SELECT id FROM guides WHERE deviceId NOT IN (SELECT id FROM devices))")
+    suspend fun deleteOrphanedStepsForMissingDevices()
+
+    @Query("DELETE FROM user_favorite_guides WHERE deviceId NOT IN (SELECT id FROM devices)")
+    suspend fun deleteOrphanedFavoriteGuidesForMissingDevices()
+
+    @Query("DELETE FROM guides WHERE deviceId NOT IN (SELECT id FROM devices)")
+    suspend fun deleteOrphanedGuidesForMissingDevices()
+
+    @Transaction
+    suspend fun reconcileWithRemote(remoteDevices: List<DeviceEntity>) {
+        if (remoteDevices.isEmpty()) {
+            deleteAllDevices()
+        } else {
+            val remoteIds = remoteDevices.map { it.id }
+            deleteDevicesNotIn(remoteIds)
+            insertDevices(remoteDevices)
+        }
+        deleteOrphanedFavoriteDevices()
+        deleteOrphanedStepsForMissingDevices()
+        deleteOrphanedFavoriteGuidesForMissingDevices()
+        deleteOrphanedGuidesForMissingDevices()
+    }
+
     @Transaction
     suspend fun deleteDeviceCascade(deviceId: String) {
         deleteStepsForDevice(deviceId)

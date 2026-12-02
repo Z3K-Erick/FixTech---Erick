@@ -171,9 +171,7 @@ fun LoginScreen(
             Button(
                 onClick = {
                     biometricError = null
-                    if (authViewModel.validateUserLogin()) {
-                        onNavigateToHome()
-                    }
+                    authViewModel.validateUserLogin(onSuccess = onNavigateToHome)
                 },
                 enabled = !uiState.isLoading,
                 modifier = Modifier
@@ -221,8 +219,10 @@ fun LoginScreen(
                                 subtitle = "Coloca tu huella digital para ingresar",
                                 onSuccess = {
                                     biometricError = null
-                                    authViewModel.onBiometricLoginSuccess(isTech = false)
-                                    onNavigateToHome()
+                                    authViewModel.onBiometricLoginSuccess(
+                                        isTech = false,
+                                        onSuccess = onNavigateToHome
+                                    )
                                 },
                                 onError = { error ->
                                     biometricError = error

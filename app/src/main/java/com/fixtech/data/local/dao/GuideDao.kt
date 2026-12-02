@@ -112,6 +112,33 @@ interface GuideDao {
         insertSteps(steps)
     }
 
+    @Query("DELETE FROM guides WHERE id NOT IN (:remoteIds)")
+    suspend fun deleteGuidesNotIn(remoteIds: List<String>)
+
+    @Query("DELETE FROM guides")
+    suspend fun deleteAllGuides()
+
+    @Query("DELETE FROM guide_steps WHERE guideId NOT IN (SELECT id FROM guides)")
+    suspend fun deleteOrphanedSteps()
+
+    @Query("DELETE FROM user_favorite_guides WHERE guideId NOT IN (SELECT id FROM guides)")
+    suspend fun deleteOrphanedFavoriteGuides()
+
+    @Transaction
+    suspend fun reconcileWithRemote(guidesWithSteps: List<Pair<GuideEntity, List<GuideStepEntity>>>) {
+        if (guidesWithSteps.isEmpty()) {
+            deleteAllGuides()
+        } else {
+            val remoteIds = guidesWithSteps.map { it.first.id }
+            deleteGuidesNotIn(remoteIds)
+            guidesWithSteps.forEach { (guide, steps) ->
+                upsertGuideWithSteps(guide, steps)
+            }
+        }
+        deleteOrphanedSteps()
+        deleteOrphanedFavoriteGuides()
+    }
+
     @Transaction
     suspend fun deleteGuideCascade(guideId: String) {
         deleteStepsForGuide(guideId)

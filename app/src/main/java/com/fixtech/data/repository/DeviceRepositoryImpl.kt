@@ -122,16 +122,13 @@ class DeviceRepositoryImpl(
 
     override suspend fun refreshFromRemote() {
         withContext(Dispatchers.IO) {
+            val api = apiService ?: return@withContext
             try {
-                val remoteDevices = apiService?.getDevices().orEmpty()
-                if (remoteDevices.isNotEmpty()) {
-                    val remoteEntities = remoteDevices
-                        .filter { it.id.isNotBlank() }
-                        .map { it.toEntity() }
-                    if (remoteEntities.isNotEmpty()) {
-                        deviceDao.insertDevices(remoteEntities)
-                    }
-                }
+                val remoteDevices = api.getDevices()
+                val remoteEntities = remoteDevices
+                    .filter { it.id.isNotBlank() }
+                    .map { it.toEntity() }
+                deviceDao.reconcileWithRemote(remoteEntities)
             } catch (_: Exception) {
                 // Fallback offline resiliente: Room mantiene intactos los datos locales
             }
