@@ -1,7 +1,6 @@
 package com.fixtech.presentation.auth
 
 import android.Manifest
-import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -31,7 +30,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
 import com.fixtech.core.ui.theme.BackgroundDark
 import com.fixtech.core.ui.theme.BorderDark
 import com.fixtech.core.ui.theme.DangerRed
@@ -209,14 +207,14 @@ internal fun ForgotPasswordDialog(
             Button(
                 onClick = {
                     if (isStep1) {
-                        val needsNotificationPermission =
-                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                                ContextCompat.checkSelfPermission(
-                                    context,
-                                    Manifest.permission.POST_NOTIFICATIONS
-                                ) != PackageManager.PERMISSION_GRANTED
-                        if (needsNotificationPermission) {
-                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            !VerificationNotificationHelper.hasNotificationPermission(context)
+                        ) {
+                            try {
+                                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            } catch (_: Exception) {
+                                onSubmitEmail()
+                            }
                         } else {
                             onSubmitEmail()
                         }

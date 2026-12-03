@@ -263,14 +263,26 @@ fun rememberMediaPickerLauncher(
     }
 
     val startCameraCapture = {
-        try {
-            val photoFile = MediaPickerHelper.createPersistentImageFile(context, fallbackFileName)
-            val contentUri = MediaPickerHelper.getUriForFile(context, photoFile)
-            pendingCameraFileName = photoFile.name
-            pendingCameraUri = contentUri
-            takePictureLauncher.launch(contentUri)
-        } catch (_: Exception) {
-            onPermissionDenied?.invoke("No fue posible inicializar la cámara en este dispositivo.")
+        val hasCameraPermission = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasCameraPermission) {
+            onPermissionDenied?.invoke(MediaPickerHelper.CAMERA_PERMISSION_DENIED_MESSAGE)
+            showPermissionRationaleDialog = true
+        } else {
+            try {
+                val photoFile = MediaPickerHelper.createPersistentImageFile(context, fallbackFileName)
+                val contentUri = MediaPickerHelper.getUriForFile(context, photoFile)
+                pendingCameraFileName = photoFile.name
+                pendingCameraUri = contentUri
+                takePictureLauncher.launch(contentUri)
+            } catch (_: SecurityException) {
+                onPermissionDenied?.invoke(MediaPickerHelper.CAMERA_PERMISSION_DENIED_MESSAGE)
+                showPermissionRationaleDialog = true
+            } catch (_: Exception) {
+                onPermissionDenied?.invoke("No fue posible inicializar la cámara en este dispositivo.")
+            }
         }
     }
 
@@ -343,7 +355,12 @@ fun rememberMediaPickerLauncher(
                             if (hasPermission) {
                                 startCameraCapture()
                             } else {
-                                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                try {
+                                    cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                } catch (_: Exception) {
+                                    onPermissionDenied?.invoke(MediaPickerHelper.CAMERA_PERMISSION_DENIED_MESSAGE)
+                                    showPermissionRationaleDialog = true
+                                }
                             }
                         },
                     shape = RoundedCornerShape(10.dp),

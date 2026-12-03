@@ -1,7 +1,6 @@
 package com.fixtech.presentation.auth
 
 import android.Manifest
-import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -47,7 +46,6 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.fixtech.core.ui.components.FixTechLogo
@@ -217,14 +215,14 @@ fun TechRegisterScreen(
                     modifier = Modifier
                         .size(48.dp)
                         .clickable(enabled = !uiState.isSendingCode) {
-                            val needsNotificationPermission =
-                                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                                    ContextCompat.checkSelfPermission(
-                                        context,
-                                        Manifest.permission.POST_NOTIFICATIONS
-                                    ) != PackageManager.PERMISSION_GRANTED
-                            if (needsNotificationPermission) {
-                                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                !VerificationNotificationHelper.hasNotificationPermission(context)
+                            ) {
+                                try {
+                                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                } catch (_: Exception) {
+                                    authViewModel.sendVerificationCode(uiState.techRegisterEmail)
+                                }
                             } else {
                                 authViewModel.sendVerificationCode(uiState.techRegisterEmail)
                             }
