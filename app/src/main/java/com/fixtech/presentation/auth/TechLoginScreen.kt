@@ -28,6 +28,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -68,6 +69,12 @@ fun TechLoginScreen(
     val uiState by authViewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var biometricError by remember { mutableStateOf<String?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            authViewModel.clearTechLoginForm()
+        }
+    }
 
     ForgotPasswordDialog(
         uiState = uiState,
@@ -309,7 +316,11 @@ fun TechLoginScreen(
             Spacer(modifier = Modifier.height(16.dp))
 
             TextButton(
-                onClick = onNavigateToTechRegister
+                onClick = {
+                    biometricError = null
+                    authViewModel.clearTechLoginForm()
+                    onNavigateToTechRegister()
+                }
             ) {
                 Text(
                     text = "¿No tienes cuenta? Regístrate",
@@ -319,7 +330,11 @@ fun TechLoginScreen(
             }
 
             TextButton(
-                onClick = onNavigateToUserLogin
+                onClick = {
+                    biometricError = null
+                    authViewModel.clearTechLoginForm()
+                    onNavigateToUserLogin()
+                }
             ) {
                 Text(
                     text = "Volver a acceso de Usuario",

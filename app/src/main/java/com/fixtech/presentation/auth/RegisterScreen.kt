@@ -21,6 +21,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,6 +53,12 @@ fun RegisterScreen(
     authViewModel: AuthViewModel = viewModel(factory = FixTechViewModelFactory)
 ) {
     val uiState by authViewModel.uiState.collectAsStateWithLifecycle()
+
+    DisposableEffect(Unit) {
+        onDispose {
+            authViewModel.clearRegisterForm()
+        }
+    }
 
     val textFieldColors = OutlinedTextFieldDefaults.colors(
         focusedContainerColor = SurfaceDark,
@@ -201,7 +208,10 @@ fun RegisterScreen(
             Spacer(modifier = Modifier.height(16.dp))
 
             TextButton(
-                onClick = onNavigateToLogin
+                onClick = {
+                    authViewModel.clearRegisterForm()
+                    onNavigateToLogin()
+                }
             ) {
                 Text(
                     text = "¿Ya tienes cuenta? Inicia sesión",
@@ -211,7 +221,10 @@ fun RegisterScreen(
             }
 
             TextButton(
-                onClick = onNavigateToTechRegister
+                onClick = {
+                    authViewModel.clearRegisterForm()
+                    onNavigateToTechRegister()
+                }
             ) {
                 Text(
                     text = "Acceso Técnico (Administrador)",

@@ -1,6 +1,7 @@
 package com.fixtech.data.local
 
 import android.content.Context
+import android.util.Patterns
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
@@ -55,6 +56,8 @@ class SessionManager(context: Context) {
         val BIOMETRIC_TECH_ROLE = stringPreferencesKey("BIOMETRIC_TECH_ROLE")
         val BIOMETRIC_USER_NAME = stringPreferencesKey("BIOMETRIC_USER_NAME")
         val BIOMETRIC_TECH_NAME = stringPreferencesKey("BIOMETRIC_TECH_NAME")
+        private val EMAIL_FALLBACK_REGEX =
+            Regex("^[A-Za-z0-9+_.-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$")
     }
 
     val sessionFlow: Flow<SessionState> = appContext.sessionDataStore.data
@@ -85,10 +88,16 @@ class SessionManager(context: Context) {
         role: String,
         avatarUrl: String? = null
     ) {
+        val cleanUserId = userId.trim()
+        val cleanName = name.trim()
+        val cleanRole = role.trim().uppercase()
+        if (cleanUserId.isBlank() || cleanRole.isBlank()) {
+            return
+        }
         appContext.sessionDataStore.edit { preferences ->
-            preferences[LOGGED_IN_USER_ID] = userId.trim()
-            preferences[LOGGED_IN_USER_NAME] = name.trim()
-            preferences[USER_ROLE] = role.trim().uppercase()
+            preferences[LOGGED_IN_USER_ID] = cleanUserId
+            preferences[LOGGED_IN_USER_NAME] = cleanName
+            preferences[USER_ROLE] = cleanRole
             if (avatarUrl != null) {
                 val cleanAvatar = avatarUrl.trim()
                 if (cleanAvatar.isNotBlank()) {
@@ -120,6 +129,17 @@ class SessionManager(context: Context) {
         }
     }
 
+    private fun isValidEmail(email: String): Boolean {
+        val trimmed = email.trim()
+        if (trimmed.isBlank()) return false
+        val androidPattern = Patterns.EMAIL_ADDRESS
+        return if (androidPattern != null) {
+            androidPattern.matcher(trimmed).matches()
+        } else {
+            EMAIL_FALLBACK_REGEX.matches(trimmed)
+        }
+    }
+
     suspend fun saveBiometricAccount(
         userId: String,
         email: String,
@@ -133,16 +153,19 @@ class SessionManager(context: Context) {
         val cleanPassword = password.trim()
         val cleanRole = role.trim().uppercase().ifBlank { if (isTech) "TECH" else "USER" }
         val cleanName = fullName.trim()
+        if (cleanId.isBlank() || !isValidEmail(cleanEmail)) {
+            return
+        }
         appContext.sessionDataStore.edit { preferences ->
             if (isTech) {
-                if (cleanId.isNotBlank()) preferences[BIOMETRIC_TECH_ID] = cleanId
-                if (cleanEmail.isNotBlank()) preferences[BIOMETRIC_TECH_EMAIL] = cleanEmail
+                preferences[BIOMETRIC_TECH_ID] = cleanId
+                preferences[BIOMETRIC_TECH_EMAIL] = cleanEmail
                 if (cleanPassword.isNotBlank()) preferences[BIOMETRIC_TECH_PASSWORD] = cleanPassword
                 preferences[BIOMETRIC_TECH_ROLE] = cleanRole
                 if (cleanName.isNotBlank()) preferences[BIOMETRIC_TECH_NAME] = cleanName
             } else {
-                if (cleanId.isNotBlank()) preferences[BIOMETRIC_USER_ID] = cleanId
-                if (cleanEmail.isNotBlank()) preferences[BIOMETRIC_USER_EMAIL] = cleanEmail
+                preferences[BIOMETRIC_USER_ID] = cleanId
+                preferences[BIOMETRIC_USER_EMAIL] = cleanEmail
                 if (cleanPassword.isNotBlank()) preferences[BIOMETRIC_USER_PASSWORD] = cleanPassword
                 preferences[BIOMETRIC_USER_ROLE] = cleanRole
                 if (cleanName.isNotBlank()) preferences[BIOMETRIC_USER_NAME] = cleanName
@@ -169,7 +192,7 @@ class SessionManager(context: Context) {
             .ifBlank { if (isTech) "TECH" else "USER" }
         val fullName = (if (isTech) prefs[BIOMETRIC_TECH_NAME] else prefs[BIOMETRIC_USER_NAME]).orEmpty().trim()
 
-        if (userId.isBlank() || email.isBlank()) {
+        if (userId.isBlank() || !isValidEmail(email)) {
             return null
         }
         return BiometricCredentials(

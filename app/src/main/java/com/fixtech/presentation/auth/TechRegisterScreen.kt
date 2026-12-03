@@ -34,6 +34,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -69,6 +70,12 @@ fun TechRegisterScreen(
 ) {
     val context = LocalContext.current
     val uiState by authViewModel.uiState.collectAsStateWithLifecycle()
+
+    DisposableEffect(Unit) {
+        onDispose {
+            authViewModel.clearTechRegisterForm()
+        }
+    }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -164,7 +171,7 @@ fun TechRegisterScreen(
                 value = uiState.techFullName,
                 onValueChange = authViewModel::onTechFullNameChanged,
                 label = { Text("Nombre completo") },
-                placeholder = { Text("Ej. Ing. Roberto Gómez", color = TextSecondary) },
+                placeholder = { Text("Ej. Roberto Gómez", color = TextSecondary) },
                 singleLine = true,
                 isError = uiState.isTechFullNameError,
                 modifier = Modifier.fillMaxWidth(),
@@ -303,7 +310,10 @@ fun TechRegisterScreen(
             Spacer(modifier = Modifier.height(16.dp))
 
             TextButton(
-                onClick = onNavigateToTechLogin
+                onClick = {
+                    authViewModel.clearTechRegisterForm()
+                    onNavigateToTechLogin()
+                }
             ) {
                 Text(
                     text = "¿Ya tienes cuenta? Inicia sesión",
@@ -313,7 +323,10 @@ fun TechRegisterScreen(
             }
 
             TextButton(
-                onClick = onNavigateToUserRegister
+                onClick = {
+                    authViewModel.clearTechRegisterForm()
+                    onNavigateToUserRegister()
+                }
             ) {
                 Text(
                     text = "Volver a acceso de Usuario",

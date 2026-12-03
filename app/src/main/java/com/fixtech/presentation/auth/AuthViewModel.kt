@@ -1,5 +1,6 @@
 package com.fixtech.presentation.auth
 
+import android.util.Patterns
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.fixtech.core.common.Constants
@@ -18,6 +19,34 @@ class AuthViewModel(
     private val authRepository: AuthRepository,
     private val sessionManager: SessionManager? = null
 ) : ViewModel() {
+
+    companion object {
+        private const val MIN_PASSWORD_LENGTH = 6
+        private const val MIN_NAME_LETTERS = 2
+        private val NAME_REGEX = Regex("^[\\p{L}]+(?:\\s+[\\p{L}]+)*$")
+        private val EMAIL_FALLBACK_REGEX =
+            Regex("^[A-Za-z0-9+_.-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$")
+    }
+
+    private fun isValidEmail(email: String): Boolean {
+        val trimmed = email.trim()
+        if (trimmed.isBlank()) return false
+        val androidPattern = Patterns.EMAIL_ADDRESS
+        return if (androidPattern != null) {
+            androidPattern.matcher(trimmed).matches()
+        } else {
+            EMAIL_FALLBACK_REGEX.matches(trimmed)
+        }
+    }
+
+    private fun isValidFullName(name: String): Boolean {
+        val trimmed = name.trim()
+        return trimmed.count { it.isLetter() } >= MIN_NAME_LETTERS && NAME_REGEX.matches(trimmed)
+    }
+
+    private fun isValidRegistrationPassword(password: String): Boolean {
+        return password.isNotBlank() && password.length >= MIN_PASSWORD_LENGTH
+    }
 
     private val _uiState = MutableStateFlow(AuthUiState())
     val uiState: StateFlow<AuthUiState> = _uiState.asStateFlow()
@@ -82,7 +111,7 @@ class AuthViewModel(
                         onSuccess()
                     }
                     is Resource.Error -> {
-                        val httpCode = (loginResult.exception as? retrofit2.HttpException)?.code()
+                        val httpCode = (loginResult.throwable as? retrofit2.HttpException)?.code()
                         val invalidOrMissing = httpCode == 401 || httpCode == 404 ||
                             loginResult.message.contains("no existe", ignoreCase = true) ||
                             loginResult.message.contains("incorrect", ignoreCase = true) ||
@@ -129,7 +158,7 @@ class AuthViewModel(
                     onSuccess()
                 }
                 is Resource.Error -> {
-                    val httpCode = (checkResult.exception as? retrofit2.HttpException)?.code()
+                    val httpCode = (checkResult.throwable as? retrofit2.HttpException)?.code()
                     val accountMissing = httpCode == 401 || httpCode == 404 ||
                         checkResult.message.contains("no existe", ignoreCase = true) ||
                         checkResult.message.contains("eliminada", ignoreCase = true)
@@ -179,21 +208,26 @@ class AuthViewModel(
 
     fun validateUserLogin(onSuccess: () -> Unit = {}): Boolean {
         val current = _uiState.value
-        val emailValid = current.email.isNotBlank()
+        val emailTrimmed = current.email.trim()
+        val emailNotBlank = emailTrimmed.isNotBlank()
+        val emailValid = isValidEmail(emailTrimmed)
         val passwordValid = current.password.isNotBlank()
+        val validationError = when {
+            !emailNotBlank && !passwordValid -> "Ingresa tu correo electrónico y contraseña"
+            !emailNotBlank -> "Ingresa tu correo electrónico"
+            !emailValid -> "Ingresa un correo electrónico válido (ej. usuario@dominio.com)"
+            !passwordValid -> "Ingresa tu contraseña"
+            else -> null
+        }
         _uiState.update {
             it.copy(
                 isEmailError = !emailValid,
                 isPasswordError = !passwordValid,
-                errorMessage = if (!emailValid || !passwordValid) {
-                    "Ingresa tu correo electrónico y contraseña"
-                } else {
-                    null
-                }
+                errorMessage = validationError
             )
         }
         if (emailValid && passwordValid) {
-            val emailToLogin = current.email.trim()
+            val emailToLogin = emailTrimmed
             val passwordToLogin = current.password
             viewModelScope.launch {
                 _uiState.update { it.copy(isLoading = true, errorMessage = null) }
@@ -271,19 +305,25 @@ class AuthViewModel(
 
     fun validateUserRegister(onSuccess: () -> Unit = {}): Boolean {
         val current = _uiState.value
-        val nameValid = current.registerFullName.isNotBlank()
-        val emailValid = current.registerEmail.isNotBlank()
-        val passwordValid = current.registerPassword.isNotBlank()
+        val nameValid = isValidFullName(current.registerFullName)
+        val emailValid = isValidEmail(current.registerEmail)
+        val passwordValid = isValidRegistrationPassword(current.registerPassword)
+        val allBlank = current.registerFullName.isBlank() &&
+            current.registerEmail.isBlank() &&
+            current.registerPassword.isBlank()
+        val validationError = when {
+            allBlank -> "Completa todos los campos obligatorios"
+            !nameValid -> "Ingresa un nombre válido (al menos 2 letras, solo letras y espacios)"
+            !emailValid -> "Ingresa un correo electrónico válido (ej. usuario@dominio.com)"
+            !passwordValid -> "La contraseña debe tener al menos $MIN_PASSWORD_LENGTH caracteres"
+            else -> null
+        }
         _uiState.update {
             it.copy(
                 isRegisterFullNameError = !nameValid,
                 isRegisterEmailError = !emailValid,
                 isRegisterPasswordError = !passwordValid,
-                errorMessage = if (!nameValid || !emailValid || !passwordValid) {
-                    "Completa todos los campos obligatorios"
-                } else {
-                    null
-                }
+                errorMessage = validationError
             )
         }
         if (nameValid && emailValid && passwordValid) {
@@ -349,21 +389,26 @@ class AuthViewModel(
 
     fun validateTechLogin(onSuccess: () -> Unit = {}): Boolean {
         val current = _uiState.value
-        val emailValid = current.techEmail.isNotBlank()
+        val emailTrimmed = current.techEmail.trim()
+        val emailNotBlank = emailTrimmed.isNotBlank()
+        val emailValid = isValidEmail(emailTrimmed)
         val passwordValid = current.techPassword.isNotBlank()
+        val validationError = when {
+            !emailNotBlank && !passwordValid -> "Ingresa tu correo electrónico y contraseña"
+            !emailNotBlank -> "Ingresa tu correo electrónico"
+            !emailValid -> "Ingresa un correo electrónico válido (ej. tecnico@dominio.com)"
+            !passwordValid -> "Ingresa tu contraseña"
+            else -> null
+        }
         _uiState.update {
             it.copy(
                 isTechEmailError = !emailValid,
                 isTechPasswordError = !passwordValid,
-                errorMessage = if (!emailValid || !passwordValid) {
-                    "Ingresa tu correo electrónico y contraseña"
-                } else {
-                    null
-                }
+                errorMessage = validationError
             )
         }
         if (emailValid && passwordValid) {
-            val email = current.techEmail.trim()
+            val email = emailTrimmed
             val password = current.techPassword
             viewModelScope.launch {
                 _uiState.update { it.copy(isLoading = true, errorMessage = null) }
@@ -455,21 +500,29 @@ class AuthViewModel(
 
     fun validateTechRegister(onSuccess: () -> Unit = {}): Boolean {
         val current = _uiState.value
-        val nameValid = current.techFullName.isNotBlank()
-        val emailValid = current.techRegisterEmail.isNotBlank()
+        val nameValid = isValidFullName(current.techFullName)
+        val emailValid = isValidEmail(current.techRegisterEmail)
         val codeValid = current.workshopCode.trim().length == 6
-        val passwordValid = current.techRegisterPassword.isNotBlank()
+        val passwordValid = isValidRegistrationPassword(current.techRegisterPassword)
+        val allBlank = current.techFullName.isBlank() &&
+            current.techRegisterEmail.isBlank() &&
+            current.workshopCode.isBlank() &&
+            current.techRegisterPassword.isBlank()
+        val validationError = when {
+            allBlank -> "Completa todos los campos obligatorios"
+            !nameValid -> "Ingresa un nombre válido (al menos 2 letras, solo letras y espacios)"
+            !emailValid -> "Ingresa un correo electrónico válido (ej. tecnico@dominio.com)"
+            !codeValid -> "Ingresa el código de verificación de 6 dígitos"
+            !passwordValid -> "La contraseña debe tener al menos $MIN_PASSWORD_LENGTH caracteres"
+            else -> null
+        }
         _uiState.update {
             it.copy(
                 isTechFullNameError = !nameValid,
                 isTechRegisterEmailError = !emailValid,
                 isWorkshopCodeError = !codeValid,
                 isTechRegisterPasswordError = !passwordValid,
-                errorMessage = if (!codeValid && current.workshopCode.isNotBlank()) {
-                    "Ingresa el código de verificación de 6 dígitos"
-                } else {
-                    null
-                }
+                errorMessage = validationError
             )
         }
         if (nameValid && emailValid && codeValid && passwordValid) {
@@ -543,7 +596,7 @@ class AuthViewModel(
 
     fun sendVerificationCode(email: String = _uiState.value.techRegisterEmail) {
         val trimmedEmail = email.trim()
-        if (trimmedEmail.isBlank() || !trimmedEmail.contains("@")) {
+        if (!isValidEmail(trimmedEmail)) {
             _uiState.update {
                 it.copy(
                     isTechRegisterEmailError = true,
@@ -683,7 +736,7 @@ class AuthViewModel(
         val email = current.forgotPasswordEmail.trim()
         val role = current.forgotPasswordRole
 
-        if (email.isBlank() || !email.contains("@")) {
+        if (!isValidEmail(email)) {
             _uiState.update {
                 it.copy(forgotPasswordError = "Ingresa un correo electrónico válido")
             }
@@ -819,6 +872,64 @@ class AuthViewModel(
                 errorMessage = null,
                 verificationInfoMessage = null,
                 passwordResetSuccessMessage = null
+            )
+        }
+    }
+
+    fun clearLoginForm() {
+        _uiState.update {
+            it.copy(
+                email = "",
+                password = "",
+                isEmailError = false,
+                isPasswordError = false,
+                errorMessage = null,
+                passwordResetSuccessMessage = null
+            )
+        }
+    }
+
+    fun clearTechLoginForm() {
+        _uiState.update {
+            it.copy(
+                techEmail = "",
+                techPassword = "",
+                isTechEmailError = false,
+                isTechPasswordError = false,
+                errorMessage = null,
+                passwordResetSuccessMessage = null
+            )
+        }
+    }
+
+    fun clearRegisterForm() {
+        _uiState.update {
+            it.copy(
+                registerFullName = "",
+                registerEmail = "",
+                registerPassword = "",
+                isRegisterFullNameError = false,
+                isRegisterEmailError = false,
+                isRegisterPasswordError = false,
+                errorMessage = null
+            )
+        }
+    }
+
+    fun clearTechRegisterForm() {
+        _uiState.update {
+            it.copy(
+                techFullName = "",
+                techRegisterEmail = "",
+                workshopCode = "",
+                techRegisterPassword = "",
+                isTechFullNameError = false,
+                isTechRegisterEmailError = false,
+                isWorkshopCodeError = false,
+                isTechRegisterPasswordError = false,
+                verificationInfoMessage = null,
+                pendingNotificationCode = null,
+                errorMessage = null
             )
         }
     }
